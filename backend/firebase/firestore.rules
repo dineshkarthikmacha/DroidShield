@@ -19,7 +19,12 @@ service cloud.firestore {
 
     // Owner user profiles & notification preferences
     match /owners/{ownerUid} {
-      allow read, create, update: if isOwner(ownerUid)
+      // Reads have no request.resource; keep them separate from write validation.
+      allow read: if isOwner(ownerUid);
+      allow create: if isOwner(ownerUid)
+        && request.resource.data.uid == ownerUid;
+      allow update: if isOwner(ownerUid)
+        && resource.data.uid == ownerUid
         && request.resource.data.uid == ownerUid;
       allow delete: if false;
     }

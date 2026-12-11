@@ -1,7 +1,7 @@
 package com.droidshield.notifications
 
 import android.content.Intent
-import com.droidshield.core.security.RemoteCommandContract
+import android.os.Build
 import com.droidshield.data.repository.ShieldRepositoryProvider
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
@@ -21,9 +21,15 @@ class DroidShieldMessagingService : FirebaseMessagingService() {
         if (data["kind"] == "REMOTE_COMMAND") {
             // FCM is a wake-up hint only. It never validates or executes a command.
             // The authenticated Firestore listener is the single execution path.
-            sendBroadcast(
-                Intent(RemoteCommandContract.ACTION_WAKE_COMMAND_STREAM).setPackage(packageName),
-            )
+            val wakeIntent = Intent().setClassName(
+                packageName,
+                "com.droidshield.security.service.AntiTheftMonitorService",
+            ).setAction("com.droidshield.action.WAKE_COMMAND_STREAM")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(wakeIntent)
+            } else {
+                startService(wakeIntent)
+            }
             AlertNotifier.postSecurityAlert(
                 context = applicationContext,
                 notificationId = 2002,

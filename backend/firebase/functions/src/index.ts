@@ -1,7 +1,6 @@
 import * as admin from "firebase-admin";
 import { onDocumentCreated } from "firebase-functions/v2/firestore";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
-import { randomUUID } from "crypto";
 import { validateCommandRequest } from "./validation";
 import {
   sendHighPriorityCommandPush,

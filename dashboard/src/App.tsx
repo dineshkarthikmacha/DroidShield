@@ -101,7 +101,10 @@ export function App() {
 
   useEffect(() => {
     if (sandboxMode || !selectedDeviceId || !ownerUid) return;
-    fetchDeviceLocationHistory(selectedDeviceId).then(setLocations).catch(() => {});
+    setLocations([]);
+    fetchDeviceLocationHistory(selectedDeviceId)
+      .then((history) => setLocations(history.filter((sample) => sample.deviceId === selectedDeviceId)))
+      .catch(() => setLocations([]));
   }, [selectedDeviceId, ownerUid, sandboxMode]);
 
   const activeDevice = devices.find((d) => d.deviceId === selectedDeviceId) ?? devices[0];

@@ -8,8 +8,14 @@ import android.content.Intent
 import com.droidshield.core.models.IncidentType
 import com.droidshield.core.models.Severity
 import com.droidshield.data.repository.ShieldRepositoryProvider
+import com.droidshield.location.LocationCollector
 import com.droidshield.notifications.AlertNotifier
+import com.droidshield.security.camera.AuthorizedEvidenceCaptureActivity
 import com.droidshield.security.service.AntiTheftMonitorService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class DroidShieldDeviceAdminReceiver : DeviceAdminReceiver() {
 
@@ -50,7 +56,7 @@ class DroidShieldDeviceAdminReceiver : DeviceAdminReceiver() {
         val settings = repo.settings.value
 
         if (failedCount >= settings.failedUnlockThreshold) {
-            repo.recordIncident(
+            val incident = repo.recordIncident(
                 type = IncidentType.FAILED_UNLOCK,
                 severity = Severity.HIGH,
                 summary = "$failedCount failed lock-screen unlock attempts detected (threshold ${settings.failedUnlockThreshold}).",
@@ -61,6 +67,22 @@ class DroidShieldDeviceAdminReceiver : DeviceAdminReceiver() {
                 title = "Suspicious Unlock Attempts",
                 body = "$failedCount failed lock-screen attempts detected.",
             )
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                runCatching { LocationCollector(context.applicationContext).captureCurrentLocation() }
+            }
+            if (settings.autoCaptureOnThreshold) {
+                val launched = AuthorizedEvidenceCaptureActivity.launchFromBackgroundIfPermitted(
+                    context = context,
+                    note = "Auto-capture after $failedCount failed lock-screen attempts",
+                    incidentId = incident.incidentId,
+                )
+                if (!launched) {
+                    repo.recordAudit(
+                        "AUTO_CAPTURE_BLOCKED",
+                        "Camera or Display-over-other-apps permission required for lock-screen capture.",
+                    )
+                }
+            }
             if (settings.armed) {
                 AntiTheftMonitorService.triggerAlarm(context, "Failed unlock threshold reached ($failedCount)")
             }

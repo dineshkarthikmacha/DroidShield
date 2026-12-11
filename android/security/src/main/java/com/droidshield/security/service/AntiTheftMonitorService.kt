@@ -22,6 +22,7 @@ import com.droidshield.location.LocationCollector
 import com.droidshield.notifications.AlertNotifier
 import com.droidshield.security.admin.DroidShieldDeviceAdminReceiver
 import com.droidshield.security.alarm.AntiTheftAlarmPlayer
+import com.droidshield.security.camera.AuthorizedEvidenceCaptureActivity
 import com.droidshield.security.compat.FuntouchCompatibilityInspector
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -137,6 +138,21 @@ class AntiTheftMonitorService : Service(), SensorEventListener {
                     repo.reportCommandOutcome(commandId, CommandStatus.EXECUTED, "Location sync attempted.")
                 }
             }
+            CommandType.CAPTURE_EVIDENCE -> {
+                val started = AuthorizedEvidenceCaptureActivity.launchFromBackgroundIfPermitted(
+                    context = this,
+                    note = "Remote owner-requested authorized evidence capture",
+                )
+                if (started) {
+                    repo.reportCommandOutcome(commandId, CommandStatus.EXECUTED, "Authorized foreground capture launched.")
+                } else {
+                    repo.reportCommandOutcome(
+                        commandId,
+                        CommandStatus.FAILED,
+                        "Android 14 requires Camera + Display-over-other-apps permission for remote capture.",
+                    )
+                }
+            }
         }
     }
 
@@ -192,7 +208,11 @@ class AntiTheftMonitorService : Service(), SensorEventListener {
                 if (repo.settings.value.stolenMode || repo.settings.value.armed) {
                     locationCollector.captureCurrentLocation()
                 }
-                val intervalMs = if (repo.settings.value.stolenMode) 60_000L else 300_000L
+                val intervalMs = when {
+                    repo.settings.value.stolenMode -> 15_000L
+                    repo.settings.value.armed -> 180_000L
+                    else -> 300_000L
+                }
                 delay(intervalMs)
             }
         }

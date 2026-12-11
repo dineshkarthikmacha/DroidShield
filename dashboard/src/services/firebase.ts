@@ -1,5 +1,12 @@
 import { initializeApp, getApps } from "firebase/app";
-import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut } from "firebase/auth";
+import {
+  getAuth,
+  GoogleAuthProvider,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  createUserWithEmailAndPassword,
+  signOut,
+} from "firebase/auth";
 import {
   getFirestore,
   collection,
@@ -50,6 +57,24 @@ export const storage = app ? getStorage(app) : null;
 export async function loginOwner(email: string, password: string) {
   if (!auth) throw new Error("Firebase Web SDK is not configured.");
   return signInWithEmailAndPassword(auth, email.trim(), password);
+}
+
+export async function loginOwnerWithGoogle() {
+  if (!auth || !db) throw new Error("Firebase Web SDK is not configured.");
+  const provider = new GoogleAuthProvider();
+  const cred = await signInWithPopup(auth, provider);
+  await setDoc(
+    doc(db, "owners", cred.user.uid),
+    {
+      uid: cred.user.uid,
+      email: cred.user.email ?? "",
+      alertEmail: cred.user.email ?? "",
+      pushAlertsEnabled: true,
+      updatedAtEpochMs: Date.now(),
+    },
+    { merge: true },
+  );
+  return cred;
 }
 
 export async function registerOwner(email: string, password: string) {

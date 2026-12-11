@@ -6,7 +6,8 @@ export type CommandType =
   | "LOCK_DEVICE"
   | "MARK_STOLEN"
   | "CLEAR_STOLEN"
-  | "SYNC_LOCATION";
+  | "SYNC_LOCATION"
+  | "CAPTURE_EVIDENCE";
 
 export type CommandStatus = "PENDING" | "DELIVERED" | "EXECUTED" | "REJECTED" | "FAILED";
 

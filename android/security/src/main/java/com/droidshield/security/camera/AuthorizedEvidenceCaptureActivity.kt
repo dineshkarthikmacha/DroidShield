@@ -1,10 +1,14 @@
 package com.droidshield.security.camera
 
 import android.Manifest
+import android.app.ActivityOptions
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
@@ -27,6 +31,10 @@ class AuthorizedEvidenceCaptureActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        }
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
             != PackageManager.PERMISSION_GRANTED
@@ -101,9 +109,45 @@ class AuthorizedEvidenceCaptureActivity : ComponentActivity() {
 
         fun createIntent(context: Context, note: String, incidentId: String? = null): Intent {
             return Intent(context, AuthorizedEvidenceCaptureActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
                 putExtra(EXTRA_NOTE, note)
                 if (incidentId != null) putExtra(EXTRA_INCIDENT_ID, incidentId)
             }
+        }
+
+        fun launchFromBackgroundIfPermitted(
+            context: Context,
+            note: String,
+            incidentId: String? = null,
+        ): Boolean {
+            val hasCamera = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.CAMERA,
+            ) == PackageManager.PERMISSION_GRANTED
+            val hasOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
+            if (!hasCamera || !hasOverlay) {
+                return false
+            }
+            val intent = createIntent(context, note, incidentId)
+            return runCatching {
+                val pending = PendingIntent.getActivity(
+                    context,
+                    (System.currentTimeMillis() % 10_000).toInt(),
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    val opts = ActivityOptions.makeBasic()
+                        .setPendingIntentBackgroundActivityStartMode(
+                            ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED,
+                        )
+                        .toBundle()
+                    pending.send(context, 0, null, null, null, null, opts)
+                } else {
+                    context.startActivity(intent)
+                }
+                true
+            }.getOrDefault(false)
         }
     }
 }

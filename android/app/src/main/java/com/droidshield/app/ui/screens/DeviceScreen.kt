@@ -143,6 +143,7 @@ fun DeviceScreen(viewModel: DroidShieldViewModel) {
                 StatusRow("Background Location", compat.backgroundLocationGranted)
                 StatusRow("Camera Access", compat.cameraGranted)
                 StatusRow("Post Notifications", compat.notificationsGranted)
+                StatusRow("Display Over Other Apps", compat.overlayGranted)
                 Spacer(Modifier.height(4.dp))
                 Button(
                     onClick = {
@@ -166,6 +167,14 @@ fun DeviceScreen(viewModel: DroidShieldViewModel) {
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text("Allow Background Location (All The Time)")
+                    }
+                }
+                if (!compat.overlayGranted) {
+                    OutlinedButton(
+                        onClick = { context.startActivity(FuntouchCompatibilityInspector.requestOverlayPermissionIntent(context)) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Allow Display Over Other Apps (Auto-Capture)")
                     }
                 }
             }
@@ -208,7 +217,7 @@ fun DeviceScreen(viewModel: DroidShieldViewModel) {
                 StatusRow("Battery Optimization Exempt", compat.batteryUnrestricted)
                 StatusRow("Accelerometer Sensor", compat.hasAccelerometer)
                 Text(
-                    text = "On iQOO / Funtouch OS, also enable Autostart, High background power consumption, and lock DroidShield in Recents.",
+                    text = "On iQOO / Funtouch OS, also enable Autostart, High background power consumption, lock DroidShield in Recents, and turn on 'Unlock to power off' + Theft Protection in System Security Settings.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -229,6 +238,12 @@ fun DeviceScreen(viewModel: DroidShieldViewModel) {
                     ) {
                         Text("Funtouch Settings")
                     }
+                }
+                OutlinedButton(
+                    onClick = { context.startActivity(FuntouchCompatibilityInspector.systemSecuritySettingsIntent()) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("System Security (Power-Off Lock & Theft Protection)")
                 }
             }
         }

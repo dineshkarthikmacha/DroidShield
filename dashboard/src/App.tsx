@@ -17,6 +17,7 @@ import {
   fetchDeviceLocationHistory,
   isFirebaseWebConfigured,
   loginOwner,
+  loginOwnerWithGoogle,
   logoutOwner,
   registerOwner,
   subscribeOwnerAuditLogs,
@@ -115,6 +116,15 @@ export function App() {
     }
   }
 
+  async function handleGoogleLogin() {
+    setAuthMessage(null);
+    try {
+      await loginOwnerWithGoogle();
+    } catch (err) {
+      setAuthMessage(err instanceof Error ? err.message : "Google sign-in failed.");
+    }
+  }
+
   async function handleRegister() {
     setAuthMessage(null);
     try {
@@ -207,6 +217,14 @@ export function App() {
                 Register
               </button>
             </div>
+            <button
+              type="button"
+              onClick={handleGoogleLogin}
+              disabled={!isFirebaseWebConfigured}
+              className="w-full rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-4 py-2 text-sm font-semibold text-cyan-200 hover:bg-cyan-500/20 disabled:opacity-40"
+            >
+              Continue with Google (Gmail)
+            </button>
           </form>
           {!isFirebaseWebConfigured && (
             <button
@@ -354,15 +372,49 @@ export function App() {
 
       {page === "location" && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-2xl font-bold text-white">Live Location & History</h2>
-            <button
-              onClick={() => handleRemoteCommand("SYNC_LOCATION")}
-              className="rounded-lg bg-cyan-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-cyan-400"
-            >
-              Request Location Refresh
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-2xl font-bold text-white">Live Tracker & Location</h2>
+              <p className="text-xs text-slate-400">
+                Tracker Mode polls GPS/Fused coordinates every 15s and streams authorized captures.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                onClick={() => handleRemoteCommand(activeDevice?.stolenMode ? "CLEAR_STOLEN" : "MARK_STOLEN")}
+                className={`rounded-lg px-3 py-2 text-xs font-semibold ${
+                  activeDevice?.stolenMode
+                    ? "bg-amber-500 text-slate-950"
+                    : "bg-rose-500 text-white hover:bg-rose-400"
+                }`}
+              >
+                {activeDevice?.stolenMode ? "Stop Tracker" : "Start Live Tracker"}
+              </button>
+              <button
+                onClick={() => handleRemoteCommand("CAPTURE_EVIDENCE")}
+                className="rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-2 text-xs font-semibold text-cyan-200"
+              >
+                Capture Photo
+              </button>
+              <button
+                onClick={() => handleRemoteCommand("ALARM_START")}
+                className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-200"
+              >
+                Alarm
+              </button>
+              <button
+                onClick={() => handleRemoteCommand("SYNC_LOCATION")}
+                className="rounded-lg bg-cyan-500 px-3 py-2 text-xs font-semibold text-slate-950 hover:bg-cyan-400"
+              >
+                Refresh Location
+              </button>
+            </div>
           </div>
+          {commandStatusMsg && (
+            <div className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 p-3 text-xs text-cyan-200">
+              {commandStatusMsg}
+            </div>
+          )}
           <LiveMap latest={activeDevice?.lastKnownLocation ?? locations[0]} history={locations} />
           <div className="space-y-2">
             {locations.map((loc) => (
@@ -474,7 +526,8 @@ export function App() {
             <ControlButton label="Trigger Remote Alarm" danger onClick={() => handleRemoteCommand("ALARM_START")} />
             <ControlButton label="Silence Alarm" onClick={() => handleRemoteCommand("ALARM_STOP")} />
             <ControlButton label="Lock Device Now" onClick={() => handleRemoteCommand("LOCK_DEVICE")} />
-            <ControlButton label="Mark Device Stolen" danger onClick={() => handleRemoteCommand("MARK_STOLEN")} />
+            <ControlButton label="Start Live Tracker (Stolen)" danger onClick={() => handleRemoteCommand("MARK_STOLEN")} />
+            <ControlButton label="Capture Authorized Photo" onClick={() => handleRemoteCommand("CAPTURE_EVIDENCE")} />
             <ControlButton label="Clear Stolen Mode" onClick={() => handleRemoteCommand("CLEAR_STOLEN")} />
             <ControlButton label="Force Location Sync" onClick={() => handleRemoteCommand("SYNC_LOCATION")} />
           </div>

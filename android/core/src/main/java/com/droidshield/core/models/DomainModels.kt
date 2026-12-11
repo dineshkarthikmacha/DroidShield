@@ -49,6 +49,7 @@ enum class CommandType {
     MARK_STOLEN,
     CLEAR_STOLEN,
     SYNC_LOCATION,
+    CAPTURE_EVIDENCE,
 }
 
 enum class CommandStatus {

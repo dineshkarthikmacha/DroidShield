@@ -16,6 +16,7 @@ data class DeviceCompatSnapshot(
     val fineLocationGranted: Boolean,
     val backgroundLocationGranted: Boolean,
     val cameraGranted: Boolean,
+    val overlayGranted: Boolean = false,
     val isDeviceOwner: Boolean = false,
     val batteryLevelPercent: Int = -1,
     val isCharging: Boolean = false,
@@ -176,8 +177,18 @@ object FuntouchCompatibility {
         list += ProtectionCapability(
             id = "camera_evidence",
             title = "Authorized Camera Evidence",
-            status = if (snapshot.cameraGranted) CapabilityStatus.SUPPORTED else CapabilityStatus.REQUIRES_SETUP,
-            detail = "Android 13/14 permits capture only while foreground-eligible (privacy indicator shown). Silent background camera start is blocked by OS.",
+            status = when {
+                snapshot.cameraGranted && snapshot.overlayGranted -> CapabilityStatus.SUPPORTED
+                else -> CapabilityStatus.REQUIRES_SETUP
+            },
+            detail = when {
+                snapshot.cameraGranted && snapshot.overlayGranted ->
+                    "Camera and Display-over-other-apps granted; authorized foreground capture activity can launch on failed-PIN threshold or owner command (Android shows green privacy dot)."
+                snapshot.cameraGranted ->
+                    "Camera granted for in-app capture. Grant 'Display over other apps' in Device tab to allow automatic capture on wrong lock-screen PIN."
+                else ->
+                    "Grant Camera permission. Android 14 always shows a green privacy dot during capture."
+            },
         )
 
         list += ProtectionCapability(

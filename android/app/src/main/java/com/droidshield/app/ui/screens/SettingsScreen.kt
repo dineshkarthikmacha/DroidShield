@@ -137,6 +137,9 @@ fun SettingsScreen(viewModel: DroidShieldViewModel) {
                 SettingToggle("Auto-Arm After Reboot", settings.autoStartOnBoot) {
                     viewModel.updateProtectionRules { s -> s.copy(autoStartOnBoot = it) }
                 }
+                SettingToggle("Auto-Capture Photo on Wrong PIN", settings.autoCaptureOnThreshold) {
+                    viewModel.updateProtectionRules { s -> s.copy(autoCaptureOnThreshold = it) }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,

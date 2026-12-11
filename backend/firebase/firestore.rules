@@ -75,7 +75,7 @@ service cloud.firestore {
         && request.resource.data.ownerUid == request.auth.uid
         && isValidDeviceOwnership(request.resource.data.deviceId)
         && request.resource.data.commandType in [
-          'ALARM_START', 'ALARM_STOP', 'LOCK_DEVICE', 'MARK_STOLEN', 'CLEAR_STOLEN', 'SYNC_LOCATION'
+          'ALARM_START', 'ALARM_STOP', 'LOCK_DEVICE', 'MARK_STOLEN', 'CLEAR_STOLEN', 'SYNC_LOCATION', 'CAPTURE_EVIDENCE'
         ]
         && request.resource.data.status == 'PENDING'
         && request.resource.data.nonce is string

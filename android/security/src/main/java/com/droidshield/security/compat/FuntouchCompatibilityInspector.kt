@@ -60,6 +60,12 @@ object FuntouchCompatibilityInspector {
             Manifest.permission.CAMERA,
         ) == PackageManager.PERMISSION_GRANTED
 
+        val overlayGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            Settings.canDrawOverlays(context)
+        } else {
+            true
+        }
+
         val rawOs = readSystemProp("ro.vivo.os.version")
             .ifBlank { readSystemProp("ro.vivo.rom.version") }
             .ifBlank { Build.DISPLAY }
@@ -91,6 +97,7 @@ object FuntouchCompatibilityInspector {
             fineLocationGranted = fineGranted,
             backgroundLocationGranted = bgLocationGranted,
             cameraGranted = cameraGranted,
+            overlayGranted = overlayGranted,
             isDeviceOwner = dpm.isDeviceOwnerApp(context.packageName),
             batteryLevelPercent = pct,
             isCharging = charging,
@@ -122,6 +129,17 @@ object FuntouchCompatibilityInspector {
         return Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
             data = Uri.parse("package:${context.packageName}")
         }
+    }
+
+    fun requestOverlayPermissionIntent(context: Context): Intent {
+        return Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:${context.packageName}"),
+        )
+    }
+
+    fun systemSecuritySettingsIntent(): Intent {
+        return Intent(Settings.ACTION_SECURITY_SETTINGS)
     }
 
     fun openVivoAutostartOrFallback(context: Context): Intent {

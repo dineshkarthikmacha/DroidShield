@@ -5,6 +5,7 @@ export const ALLOWED_COMMAND_TYPES = [
   "MARK_STOLEN",
   "CLEAR_STOLEN",
   "SYNC_LOCATION",
+  "CAPTURE_EVIDENCE",
 ] as const;
 
 export type RemoteCommandType = (typeof ALLOWED_COMMAND_TYPES)[number];

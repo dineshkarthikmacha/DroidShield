@@ -250,6 +250,51 @@ class FirebaseShieldClient(private val context: Context) {
         }.getOrElse { CloudSyncResult.Failure(it.message ?: "Audit log upload failed.") }
     }
 
+    suspend fun acknowledgeCommand(command: RemoteCommand): CloudSyncResult<Boolean> {
+        if (!isFirebaseConfigured()) return CloudSyncResult.NotConfigured
+        val uid = currentUserUid() ?: return CloudSyncResult.Unauthenticated
+        return runCatching {
+            val db = FirebaseFirestore.getInstance()
+            val commandRef = db.collection("commands").document(command.commandId)
+            val now = System.currentTimeMillis()
+            val claimed = db.runTransaction { transaction ->
+                val snapshot = transaction.get(commandRef)
+                val data = snapshot.data
+                if (!snapshot.exists() ||
+                    data?.get("ownerUid") != uid ||
+                    data["deviceId"] != command.deviceId ||
+                    data["nonce"] != command.nonce ||
+                    data["status"] !in listOf("PENDING", "DELIVERED")
+                ) {
+                    false
+                } else {
+                    val expiresAt = (data["expiresAtEpochMs"] as? Number)?.toLong() ?: 0L
+                    if (expiresAt <= now) {
+                        transaction.update(
+                            commandRef,
+                            mapOf(
+                                "status" to "FAILED",
+                                "resultMessage" to "Command expired before device acknowledgement.",
+                                "failedAtEpochMs" to now,
+                            ),
+                        )
+                        false
+                    } else {
+                        transaction.update(
+                            commandRef,
+                            mapOf(
+                                "status" to "ACKNOWLEDGED",
+                                "acknowledgedAtEpochMs" to now,
+                            ),
+                        )
+                        true
+                    }
+                }
+            }.await()
+            CloudSyncResult.Success(claimed)
+        }.getOrElse { CloudSyncResult.Failure(it.message ?: "Unable to acknowledge remote command.") }
+    }
+
     suspend fun updateCommandStatus(
         commandId: String,
         status: CommandStatus,

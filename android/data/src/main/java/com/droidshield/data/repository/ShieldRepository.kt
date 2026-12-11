@@ -336,10 +336,24 @@ class ShieldRepository(private val context: Context) {
     fun startCommandStream(onValidCommand: (RemoteCommand) -> Unit) {
         commandListener?.remove()
         commandListener = firebaseClient.observePendingCommands(deviceId) { command ->
-            when (val check = validateRemoteCommand(command)) {
-                is ReplayCheckResult.Accepted -> onValidCommand(command)
-                is ReplayCheckResult.Rejected -> {
-                    reportCommandOutcome(command.commandId, CommandStatus.REJECTED, check.reason)
+            // Claim on the server before executing. The transaction changes PENDING/DELIVERED
+            // to ACKNOWLEDGED, so another listener/process cannot execute the same command.
+            scope.launch {
+                when (val claim = firebaseClient.acknowledgeCommand(command)) {
+                    is CloudSyncResult.Success -> {
+                        if (!claim.value) return@launch
+                        when (val check = validateRemoteCommand(command)) {
+                            is ReplayCheckResult.Accepted -> onValidCommand(command)
+                            is ReplayCheckResult.Rejected -> {
+                                reportCommandOutcome(command.commandId, CommandStatus.REJECTED, check.reason)
+                            }
+                        }
+                    }
+                    is CloudSyncResult.Failure -> recordAudit(
+                        "COMMAND_ACKNOWLEDGEMENT_FAILED",
+                        "${command.commandId}: ${claim.message}",
+                    )
+                    CloudSyncResult.NotConfigured, CloudSyncResult.Unauthenticated -> Unit
                 }
             }
         }

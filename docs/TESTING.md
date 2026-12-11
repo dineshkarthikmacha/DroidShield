@@ -22,10 +22,12 @@
 - Commands: `npm test` and `npm run build` (`tsc -b && vite build`)
 - Result: **PASSED** — **2 passed, 0 failed, 0 skipped**; production bundle built into `dashboard/dist/`
 
-## Primary Target Hardware Status (iQOO Neo 6 / Funtouch OS 13)
+## Primary Target Hardware Status (iQOO Neo 6 — `I2202`)
 
-- **ADB Status**: `adb devices` reported 0 attached devices during this build session, so physical device installation, `connectedDebugAndroidTest`, live GPS fix accuracy, reboot Autostart survival, and iQOO Neo 6 lock-screen PIN callback hardware verification have **not** been executed yet.
-- **Firebase Cloud Config**: `google-services.json` and `dashboard/.env` are intentionally excluded from Git; live end-to-end cloud roundtrips require adding your Firebase project configuration per [FIREBASE_SETUP.md](FIREBASE_SETUP.md).
+- **Detected Device via ADB**: `10BCA12EJ6000EE` (`vivo I2202`, Android `14` / API `34`, `ro.vivo.os.version=5.0`, build `PD2199F_EX_A_14.2.15.3.W30.V000L1`)
+- **APK Installation & Launch**: `adb install -r app-debug.apk` succeeded; `com.droidshield.app/.MainActivity` launched cleanly with zero `AndroidRuntime` errors.
+- **Instrumentation Test (`:app:connectedDebugAndroidTest`)**: **PASSED** (`1` passed, `0` failed, `0` skipped on `I2202 - 14`).
+- **Pending Manual/Cloud Tests**: Live GPS fix accuracy outdoors, Funtouch OS Autostart survival across reboot, real lock-screen failed PIN callback after enabling Device Admin on the phone, and end-to-end Firebase cloud sync (after supplying `google-services.json` and `dashboard/.env`).
 
 ## Known Limitations & Honest OS Constraints
 

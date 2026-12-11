@@ -22,7 +22,15 @@ The repository is a single monorepo containing separate Android, Firebase backen
 | Firestore rules | `backend/firebase/firestore.rules` | Owner-scoped rules are present, with default deny. | Static review only |
 | Storage rules | `backend/firebase/storage.rules` | Evidence paths are scoped to authenticated owner UID and have a 10 MB limit and content-type checks. | Static review only |
 
-## Confirmed defect fixed on this branch
+## Confirmed defects fixed on this branch
+
+### Owner profile read rule incorrectly referenced request.resource
+
+**File:** `backend/firebase/firestore.rules`
+
+The original `owners/{ownerUid}` rule grouped `read`, `create`, and `update` in one expression that referenced `request.resource.data.uid`. Firestore read requests do not provide `request.resource`, so owner profile reads could be denied even for the authenticated owner. The rule now separates read authorization (`request.auth.uid == ownerUid`) from create/update validation and preserves immutable UID ownership.
+
+This is a confirmed rules defect that can cause owner-profile reads to return `PERMISSION_DENIED`. It does not prove this was the only cause of the reported device sync error.
 
 ### Firestore command-listener query omitted owner UID
 

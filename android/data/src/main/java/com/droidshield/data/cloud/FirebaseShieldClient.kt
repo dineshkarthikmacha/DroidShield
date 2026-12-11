@@ -307,11 +307,18 @@ class FirebaseShieldClient(private val context: Context) {
                 .collection("commands")
                 .document(commandId)
                 .update(
-                    mapOf(
-                        "status" to status.name,
-                        "resultMessage" to resultMessage,
-                        "executedAtEpochMs" to System.currentTimeMillis(),
-                    ),
+                    buildMap<String, Any> {
+                        val now = System.currentTimeMillis()
+                        put("status", status.name)
+                        put("resultMessage", resultMessage)
+                        when (status) {
+                            CommandStatus.EXECUTED -> put("executedAtEpochMs", now)
+                            CommandStatus.FAILED -> put("failedAtEpochMs", now)
+                            CommandStatus.REJECTED -> put("rejectedAtEpochMs", now)
+                            CommandStatus.DELIVERED -> put("deliveredAtEpochMs", now)
+                            CommandStatus.PENDING, CommandStatus.ACKNOWLEDGED -> Unit
+                        }
+                    },
                 )
                 .await()
             CloudSyncResult.Success(Unit)

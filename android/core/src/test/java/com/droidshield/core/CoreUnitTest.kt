@@ -8,8 +8,11 @@ import com.droidshield.core.models.ProtectionPosture
 import com.droidshield.core.models.RemoteCommand
 import com.droidshield.core.security.CommandReplayGuard
 import com.droidshield.core.security.ReplayCheckResult
+import com.droidshield.core.update.CloudUpdateParser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -157,5 +160,20 @@ class CoreUnitTest {
         )
         assertEquals(ProtectionPosture.DEVICE_UNAVAILABLE, unavailable.posture)
         assertFalse(unavailable.isOperational)
+    }
+
+    @Test
+    fun cloudUpdateParserValidatesHttpsAndVersionCode() {
+        val valid = CloudUpdateParser.parseManifestJson(
+            """{"versionCode": 3, "versionName": "0.3.0", "apkUrl": "https://example.web.app/updates/app.apk", "sha256": "ABCD", "releaseNotes": "OTA fix"}""",
+        )
+        assertNotNull(valid)
+        assertTrue(CloudUpdateParser.isNewerAvailable(2, valid!!))
+        assertFalse(CloudUpdateParser.isNewerAvailable(3, valid))
+
+        val insecure = CloudUpdateParser.parseManifestJson(
+            """{"versionCode": 3, "versionName": "0.3.0", "apkUrl": "http://example.com/app.apk"}""",
+        )
+        assertNull(insecure)
     }
 }

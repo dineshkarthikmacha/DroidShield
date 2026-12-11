@@ -18,10 +18,10 @@
 3. Fill in the `VITE_FIREBASE_*` values.
 4. Run `npm run dev` or `npm run build` inside `dashboard/`.
 
-## 4. Deploy Rules & Optional Cloud Functions
-```powershell
-cd backend/firebase
-cp .firebaserc.example .firebaserc   # set your project ID
-firebase deploy --only firestore:rules,firestore:indexes,storage
-```
+## 4. Deploy Website & Cloud OTA Updates (₹0 Spark Plan)
+1. Build the dashboard (`cd dashboard && npm run build`).
+2. Optionally copy your built APK to `dashboard/dist/updates/DroidShield-latest.apk` and publish `dashboard/dist/updates/version.json` with its `versionCode`, `versionName`, HTTPS `apkUrl`, and `sha256`.
+3. Deploy via Firebase Hosting (`firebase deploy --only hosting,firestore:rules,firestore:indexes,storage`).
+4. In the DroidShield Android app (**Settings → Cloud OTA Updates & App Info**), enter `https://<your-project-id>.web.app/updates/version.json` to check, verify SHA-256, and install future updates over the cloud without USB.
+
 *(Optional: Cloud Functions require upgrading the project to Blaze pay-as-you-go billing while staying within free monthly quotas; email SMTP secrets are configured via environment secrets, never committed to git.)*

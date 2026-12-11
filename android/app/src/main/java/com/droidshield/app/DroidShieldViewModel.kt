@@ -3,6 +3,9 @@ package com.droidshield.app
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.droidshield.app.update.CloudApkInstallResult
+import com.droidshield.app.update.CloudAppUpdater
+import com.droidshield.app.update.CloudUpdateCheckResult
 import com.droidshield.core.compat.DeviceCompatSnapshot
 import com.droidshield.core.compat.FuntouchCompatibility
 import com.droidshield.core.models.AuditLogEntry
@@ -13,6 +16,7 @@ import com.droidshield.core.models.ProtectionCapability
 import com.droidshield.core.models.ProtectionSettings
 import com.droidshield.core.models.SecurityIncident
 import com.droidshield.core.security.CommandReplayGuard
+import com.droidshield.core.update.CloudUpdateManifest
 import com.droidshield.data.cloud.CloudSyncResult
 import com.droidshield.data.repository.ShieldRepositoryProvider
 import com.droidshield.location.LocationCaptureResult
@@ -38,6 +42,7 @@ class DroidShieldViewModel(application: Application) : AndroidViewModel(applicat
 
     private val repo = ShieldRepositoryProvider.get(application)
     private val locationCollector = LocationCollector(application)
+    private val cloudUpdater = CloudAppUpdater(application)
 
     val deviceId: String = repo.deviceId
     val settings: StateFlow<ProtectionSettings> = repo.settings
@@ -97,6 +102,15 @@ class DroidShieldViewModel(application: Application) : AndroidViewModel(applicat
     private val _actionBanner = MutableStateFlow<String?>(null)
     val actionBanner: StateFlow<String?> = _actionBanner.asStateFlow()
 
+    private val _cloudManifestUrl = MutableStateFlow(cloudUpdater.getManifestUrl())
+    val cloudManifestUrl: StateFlow<String> = _cloudManifestUrl.asStateFlow()
+
+    private val _cloudUpdateStatus = MutableStateFlow<String?>(null)
+    val cloudUpdateStatus: StateFlow<String?> = _cloudUpdateStatus.asStateFlow()
+
+    private val _availableCloudUpdate = MutableStateFlow<CloudUpdateManifest?>(null)
+    val availableCloudUpdate: StateFlow<CloudUpdateManifest?> = _availableCloudUpdate.asStateFlow()
+
     val isPinConfigured: StateFlow<Boolean> = repo.settings
         .let { flow ->
             MutableStateFlow(flow.value.ownerPinHash.isNotBlank()).also { mapped ->
@@ -109,6 +123,58 @@ class DroidShieldViewModel(application: Application) : AndroidViewModel(applicat
 
     fun clearActionBanner() {
         _actionBanner.value = null
+    }
+
+    fun saveCloudManifestUrl(url: String) {
+        cloudUpdater.setManifestUrl(url)
+        _cloudManifestUrl.value = cloudUpdater.getManifestUrl()
+        _cloudUpdateStatus.value = if (_cloudManifestUrl.value.isBlank()) {
+            "Cloud update URL cleared."
+        } else {
+            "Cloud update endpoint saved."
+        }
+    }
+
+    fun checkForCloudUpdate() {
+        viewModelScope.launch {
+            _cloudUpdateStatus.value = "Checking cloud manifest..."
+            when (val res = cloudUpdater.checkForUpdate(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME)) {
+                is CloudUpdateCheckResult.UpdateAvailable -> {
+                    _availableCloudUpdate.value = res.manifest
+                    _cloudUpdateStatus.value = "Update v${res.manifest.versionName} (${res.manifest.versionCode}) available."
+                }
+                is CloudUpdateCheckResult.UpToDate -> {
+                    _availableCloudUpdate.value = null
+                    _cloudUpdateStatus.value = "Up to date (v${res.currentVersionName})."
+                }
+                is CloudUpdateCheckResult.NotConfigured -> {
+                    _cloudUpdateStatus.value = "Enter your HTTPS version.json URL (e.g. Firebase Hosting)."
+                }
+                is CloudUpdateCheckResult.Error -> {
+                    _cloudUpdateStatus.value = res.message
+                }
+            }
+        }
+    }
+
+    fun downloadAndInstallCloudUpdate() {
+        val manifest = _availableCloudUpdate.value ?: return
+        viewModelScope.launch {
+            _cloudUpdateStatus.value = "Downloading APK and verifying SHA-256..."
+            when (val res = cloudUpdater.downloadAndPrepareInstall(manifest)) {
+                is CloudApkInstallResult.ReadyToInstall -> {
+                    _cloudUpdateStatus.value = "Verified! Launching Android package installer..."
+                    getApplication<Application>().startActivity(res.installIntent)
+                }
+                is CloudApkInstallResult.PermissionRequired -> {
+                    _cloudUpdateStatus.value = "Allow 'Install unknown apps' for DroidShield, then tap Install again."
+                    getApplication<Application>().startActivity(res.settingsIntent)
+                }
+                is CloudApkInstallResult.Error -> {
+                    _cloudUpdateStatus.value = res.message
+                }
+            }
+        }
     }
 
     fun refreshCompatibility() {

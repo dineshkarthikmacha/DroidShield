@@ -1,0 +1,7 @@
+{
+  "versionCode": 2,
+  "versionName": "0.2.0",
+  "apkUrl": "https://your-droidshield-firebase-project-id.web.app/updates/DroidShield-latest.apk",
+  "sha256": "REPLACE_WITH_ACTUAL_SHA256_HEX",
+  "releaseNotes": "Milestone 2 + Enterprise SOC UI + Cloud OTA Updater"
+}

@@ -43,6 +43,9 @@ fun SettingsScreen(viewModel: DroidShieldViewModel) {
     val ownerEmail by viewModel.ownerEmail.collectAsStateWithLifecycle()
     val authState by viewModel.authUiState.collectAsStateWithLifecycle()
     val compat by viewModel.compatSnapshot.collectAsStateWithLifecycle()
+    val savedManifestUrl by viewModel.cloudManifestUrl.collectAsStateWithLifecycle()
+    val cloudUpdateStatus by viewModel.cloudUpdateStatus.collectAsStateWithLifecycle()
+    val availableUpdate by viewModel.availableCloudUpdate.collectAsStateWithLifecycle()
 
     var expandAccount by remember { mutableStateOf(true) }
     var expandSecurity by remember { mutableStateOf(false) }
@@ -55,6 +58,7 @@ fun SettingsScreen(viewModel: DroidShieldViewModel) {
     var passwordInput by remember { mutableStateOf("") }
     var pinInput by remember { mutableStateOf("") }
     var trustedInput by remember { mutableStateOf("") }
+    var manifestUrlInput by remember(savedManifestUrl) { mutableStateOf(savedManifestUrl) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -268,8 +272,10 @@ fun SettingsScreen(viewModel: DroidShieldViewModel) {
 
         item {
             ExpandableSection(
-                title = "Application Information",
+                title = "Cloud OTA Updates & App Info",
                 subtitle = "DroidShield v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                badgeLabel = if (availableUpdate != null) "UPDATE" else null,
+                badgeColor = SocEmerald,
                 expanded = expandAbout,
                 onToggle = { expandAbout = !expandAbout },
             ) {
@@ -280,6 +286,41 @@ fun SettingsScreen(viewModel: DroidShieldViewModel) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                OutlinedTextField(
+                    value = manifestUrlInput,
+                    onValueChange = { manifestUrlInput = it },
+                    label = { Text("Cloud Update Manifest URL (https://.../version.json)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { viewModel.saveCloudManifestUrl(manifestUrlInput) },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Save URL") }
+                    Button(
+                        onClick = {
+                            viewModel.saveCloudManifestUrl(manifestUrlInput)
+                            viewModel.checkForCloudUpdate()
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Check Cloud") }
+                }
+                if (availableUpdate != null) {
+                    Button(
+                        onClick = { viewModel.downloadAndInstallCloudUpdate() },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Download & Install v${availableUpdate!!.versionName}")
+                    }
+                }
+                if (cloudUpdateStatus != null) {
+                    Text(
+                        text = cloudUpdateStatus!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SocCyan,
+                    )
+                }
             }
         }
     }

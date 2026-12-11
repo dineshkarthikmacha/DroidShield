@@ -43,11 +43,27 @@ const firebaseConfig = {
 };
 
 export const isFirebaseWebConfigured = Boolean(
-  firebaseConfig.apiKey && firebaseConfig.projectId && firebaseConfig.appId,
+  firebaseConfig.apiKey &&
+  firebaseConfig.authDomain &&
+  firebaseConfig.projectId &&
+  firebaseConfig.storageBucket &&
+  firebaseConfig.messagingSenderId &&
+  firebaseConfig.appId,
 );
 
+const existingDefaultApp = getApps().find((candidate) => candidate.name === "[DEFAULT]") ?? null;
+if (
+  existingDefaultApp &&
+  isFirebaseWebConfigured &&
+  existingDefaultApp.options.projectId !== firebaseConfig.projectId
+) {
+  throw new Error(
+    `Firebase project mismatch: existing app targets ${existingDefaultApp.options.projectId}, but dashboard config targets ${firebaseConfig.projectId}.`,
+  );
+}
+
 const app = isFirebaseWebConfigured
-  ? getApps()[0] ?? initializeApp(firebaseConfig)
+  ? existingDefaultApp ?? initializeApp(firebaseConfig)
   : null;
 
 export const auth = app ? getAuth(app) : null;

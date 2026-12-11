@@ -39,12 +39,20 @@ class AuthorizedEvidenceCaptureActivity : ComponentActivity() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
             != PackageManager.PERMISSION_GRANTED
         ) {
+            intent.getStringExtra(EXTRA_COMMAND_ID)?.let { commandId ->
+                ShieldRepositoryProvider.get(applicationContext).reportCommandOutcome(
+                    commandId,
+                    com.droidshield.core.models.CommandStatus.FAILED,
+                    "Camera permission was not granted.",
+                )
+            }
             setResult(RESULT_CANCELED)
             finish()
             return
         }
 
         val incidentId = intent.getStringExtra(EXTRA_INCIDENT_ID)
+        val commandId = intent.getStringExtra(EXTRA_COMMAND_ID)
         val note = intent.getStringExtra(EXTRA_NOTE)
             ?: "Owner-authorized foreground security capture"
 
@@ -76,25 +84,47 @@ class AuthorizedEvidenceCaptureActivity : ComponentActivity() {
                         ContextCompat.getMainExecutor(this),
                         object : ImageCapture.OnImageSavedCallback {
                             override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                                ShieldRepositoryProvider.get(applicationContext).recordEvidence(
+                                val repo = ShieldRepositoryProvider.get(applicationContext)
+                                repo.recordEvidence(
                                     localPath = outputFile.absolutePath,
                                     mimeType = "image/jpeg",
                                     authorizationNote = note,
                                     incidentId = incidentId,
                                 )
+                                commandId?.let {
+                                    repo.reportCommandOutcome(
+                                        it,
+                                        com.droidshield.core.models.CommandStatus.EXECUTED,
+                                        "Evidence image captured locally; cloud upload queued.",
+                                    )
+                                }
                                 cameraProvider.unbindAll()
                                 setResult(RESULT_OK)
                                 finish()
                             }
 
                             override fun onError(exception: ImageCaptureException) {
+                                commandId?.let {
+                                    ShieldRepositoryProvider.get(applicationContext).reportCommandOutcome(
+                                        it,
+                                        com.droidshield.core.models.CommandStatus.FAILED,
+                                        "Camera capture failed: ${exception.message ?: "unknown error"}",
+                                    )
+                                }
                                 cameraProvider.unbindAll()
                                 setResult(RESULT_CANCELED)
                                 finish()
                             }
                         },
                     )
-                }.onFailure {
+                }.onFailure { error ->
+                    commandId?.let {
+                        ShieldRepositoryProvider.get(applicationContext).reportCommandOutcome(
+                            it,
+                            com.droidshield.core.models.CommandStatus.FAILED,
+                            "Camera initialization failed: ${error.message ?: "unknown error"}",
+                        )
+                    }
                     setResult(RESULT_CANCELED)
                     finish()
                 }
@@ -106,12 +136,14 @@ class AuthorizedEvidenceCaptureActivity : ComponentActivity() {
     companion object {
         const val EXTRA_INCIDENT_ID = "extra_incident_id"
         const val EXTRA_NOTE = "extra_note"
+        const val EXTRA_COMMAND_ID = "extra_command_id"
 
-        fun createIntent(context: Context, note: String, incidentId: String? = null): Intent {
+        fun createIntent(context: Context, note: String, incidentId: String? = null, commandId: String? = null): Intent {
             return Intent(context, AuthorizedEvidenceCaptureActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
                 putExtra(EXTRA_NOTE, note)
                 if (incidentId != null) putExtra(EXTRA_INCIDENT_ID, incidentId)
+                if (commandId != null) putExtra(EXTRA_COMMAND_ID, commandId)
             }
         }
 
@@ -119,6 +151,7 @@ class AuthorizedEvidenceCaptureActivity : ComponentActivity() {
             context: Context,
             note: String,
             incidentId: String? = null,
+            commandId: String? = null,
         ): Boolean {
             val hasCamera = ContextCompat.checkSelfPermission(
                 context,
@@ -128,7 +161,7 @@ class AuthorizedEvidenceCaptureActivity : ComponentActivity() {
             if (!hasCamera || !hasOverlay) {
                 return false
             }
-            val intent = createIntent(context, note, incidentId)
+            val intent = createIntent(context, note, incidentId, commandId)
             return runCatching {
                 val pending = PendingIntent.getActivity(
                     context,

@@ -14,6 +14,7 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.Query
 import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.storage.FirebaseStorage
 import kotlinx.coroutines.tasks.await
@@ -276,9 +277,13 @@ class FirebaseShieldClient(private val context: Context) {
         deviceId: String,
         onCommand: (RemoteCommand) -> Unit,
     ): ListenerRegistration? {
-        if (!isFirebaseConfigured() || currentUserUid() == null) return null
+        if (!isFirebaseConfigured()) return null
+        // Firestore rules are authorization checks, not result filters. Include ownerUid
+        // so the query can prove every returned command belongs to the signed-in owner.
+        val ownerUid = currentUserUid() ?: return null
         return FirebaseFirestore.getInstance()
             .collection("commands")
+            .whereEqualTo("ownerUid", ownerUid)
             .whereEqualTo("deviceId", deviceId)
             .whereIn("status", listOf("PENDING", "DELIVERED"))
             .addSnapshotListener { snapshots, _ ->

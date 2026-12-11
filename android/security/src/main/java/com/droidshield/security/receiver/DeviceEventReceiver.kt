@@ -55,12 +55,10 @@ class DeviceEventReceiver : BroadcastReceiver() {
                     )
                 }
             }
-            RemoteCommandContract.ACTION_EXECUTE_REMOTE_COMMAND -> {
-                val cmdId = intent.getStringExtra(RemoteCommandContract.EXTRA_COMMAND_ID) ?: return
-                val cmdType = intent.getStringExtra(RemoteCommandContract.EXTRA_COMMAND_TYPE) ?: return
-                runCatching {
-                    AntiTheftMonitorService.forwardRemoteCommand(context, cmdId, cmdType)
-                }
+            RemoteCommandContract.ACTION_WAKE_COMMAND_STREAM -> {
+                // FCM is only a wake-up signal. The owner-scoped Firestore listener
+                // is the sole command source and performs nonce/expiry validation.
+                runCatching { AntiTheftMonitorService.wakeCommandStream(context) }
             }
         }
     }

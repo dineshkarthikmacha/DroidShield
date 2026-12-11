@@ -19,14 +19,14 @@
         <receiver
             android:name=".receiver.DeviceEventReceiver"
             android:directBootAware="true"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.ACTION_POWER_DISCONNECTED" />
                 <action android:name="android.intent.action.ACTION_SHUTDOWN" />
                 <action android:name="android.intent.action.SIM_STATE_CHANGED" />
-                <action android:name="com.droidshield.action.EXECUTE_REMOTE_COMMAND" />
+                <action android:name="com.droidshield.action.WAKE_COMMAND_STREAM" />
             </intent-filter>
         </receiver>
 

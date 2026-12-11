@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/main.tsx","./src/vite-env.d.ts","./src/components/layout.tsx","./src/components/livemap.tsx","./src/data/sandboxdata.ts","./src/services/commandsecurity.test.ts","./src/services/commandsecurity.ts","./src/services/firebase.ts","./src/types/droidshield.ts"],"version":"5.9.3"}

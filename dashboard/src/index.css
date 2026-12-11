@@ -1,0 +1,11 @@
+@import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
+
+:root {
+  color-scheme: dark;
+}
+
+.leaflet-container {
+  background: #020617;
+  font-family: inherit;
+}

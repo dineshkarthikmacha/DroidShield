@@ -1,0 +1,23 @@
+{
+  "name": "droidshield-functions",
+  "version": "1.0.0",
+  "description": "DroidShield Firebase Cloud Functions for remote commands, FCM push, email alerts, and audit logging",
+  "main": "lib/index.js",
+  "scripts": {
+    "build": "tsc",
+    "test": "node --experimental-strip-types --test test/*.test.ts"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.2.0",
+    "firebase-functions": "^6.3.2",
+    "nodemailer": "^6.10.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "@types/nodemailer": "^6.4.17",
+    "typescript": "^5.8.2"
+  }
+}

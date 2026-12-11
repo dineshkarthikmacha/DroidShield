@@ -1,0 +1,129 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(ownerUid) {
+      return isSignedIn() && request.auth.uid == ownerUid;
+    }
+
+    function isValidDeviceOwnership(deviceId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/devices/$(deviceId))
+        && get(/databases/$(database)/documents/devices/$(deviceId)).data.ownerUid == request.auth.uid;
+    }
+
+    // Owner user profiles & notification preferences
+    match /owners/{ownerUid} {
+      allow read, create, update: if isOwner(ownerUid)
+        && request.resource.data.uid == ownerUid;
+      allow delete: if false;
+    }
+
+    // Registered protected devices
+    match /devices/{deviceId} {
+      allow read: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isSignedIn()
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.deviceId == deviceId
+        && request.resource.data.registrationNonce is string
+        && request.resource.data.registrationNonce.size() >= 16;
+      allow update: if isSignedIn()
+        && resource.data.ownerUid == request.auth.uid
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && request.resource.data.deviceId == deviceId;
+      allow delete: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+
+      // Location history subcollection for a device
+      match /locations/{locationId} {
+        allow read: if isValidDeviceOwnership(deviceId);
+        allow create: if isValidDeviceOwnership(deviceId)
+          && request.resource.data.ownerUid == request.auth.uid
+          && request.resource.data.deviceId == deviceId
+          && request.resource.data.latitude is number
+          && request.resource.data.longitude is number
+          && request.resource.data.latitude >= -90 && request.resource.data.latitude <= 90
+          && request.resource.data.longitude >= -180 && request.resource.data.longitude <= 180;
+        allow update, delete: if false;
+      }
+    }
+
+    // Security incidents & suspicious activity reports
+    match /incidents/{incidentId} {
+      allow read: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isSignedIn()
+        && request.resource.data.ownerUid == request.auth.uid
+        && isValidDeviceOwnership(request.resource.data.deviceId)
+        && request.resource.data.type is string
+        && request.resource.data.severity is string
+        && request.resource.data.occurredAtEpochMs is int;
+      allow update: if isSignedIn()
+        && resource.data.ownerUid == request.auth.uid
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && request.resource.data.deviceId == resource.data.deviceId;
+      allow delete: if false;
+    }
+
+    // Remote commands with replay protection (unique nonce document + TTL window)
+    match /commands/{commandId} {
+      allow read: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isSignedIn()
+        && request.resource.data.ownerUid == request.auth.uid
+        && isValidDeviceOwnership(request.resource.data.deviceId)
+        && request.resource.data.commandType in [
+          'ALARM_START', 'ALARM_STOP', 'LOCK_DEVICE', 'MARK_STOLEN', 'CLEAR_STOLEN', 'SYNC_LOCATION'
+        ]
+        && request.resource.data.status == 'PENDING'
+        && request.resource.data.nonce is string
+        && request.resource.data.nonce.size() >= 16
+        && request.resource.data.expiresAtEpochMs > request.resource.data.issuedAtEpochMs
+        && !exists(/databases/$(database)/documents/commandNonces/$(request.resource.data.nonce));
+      allow update: if isSignedIn()
+        && resource.data.ownerUid == request.auth.uid
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && request.resource.data.nonce == resource.data.nonce
+        && request.resource.data.commandType == resource.data.commandType
+        && resource.data.status in ['PENDING', 'DELIVERED']
+        && request.resource.data.status in ['DELIVERED', 'EXECUTED', 'REJECTED', 'FAILED'];
+      allow delete: if false;
+    }
+
+    // Nonce ledger prevents replay of identical command nonces
+    match /commandNonces/{nonce} {
+      allow read: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isSignedIn()
+        && request.resource.data.ownerUid == request.auth.uid
+        && nonce.size() >= 16;
+      allow update, delete: if false;
+    }
+
+    // Evidence metadata records (files stored in Firebase Storage under ownerUid/deviceId)
+    match /evidence/{evidenceId} {
+      allow read: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isSignedIn()
+        && request.resource.data.ownerUid == request.auth.uid
+        && isValidDeviceOwnership(request.resource.data.deviceId)
+        && request.resource.data.storagePath is string;
+      allow update, delete: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+    }
+
+    // Immutable security audit logs
+    match /auditLogs/{logId} {
+      allow read: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+      allow create: if isSignedIn()
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.action is string
+        && request.resource.data.timestampEpochMs is int;
+      allow update, delete: if false;
+    }
+
+    // Deny everything else by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

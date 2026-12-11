@@ -1,0 +1,192 @@
+import * as admin from "firebase-admin";
+import { onDocumentCreated } from "firebase-functions/v2/firestore";
+import { HttpsError, onCall } from "firebase-functions/v2/https";
+import { randomUUID } from "crypto";
+import { validateCommandRequest } from "./validation";
+import {
+  sendHighPriorityCommandPush,
+  sendOwnerAlertPush,
+  sendVerifiedOwnerEmailIfConfigured,
+} from "./notifications";
+
+admin.initializeApp();
+const db = admin.firestore();
+
+export const issueRemoteCommand = onCall(async (request) => {
+  const callerUid = request.auth?.uid;
+  const { deviceId, commandType, nonce, ttlMs } = (request.data ?? {}) as {
+    deviceId?: string;
+    commandType?: string;
+    nonce?: string;
+    ttlMs?: number;
+  };
+
+  if (!deviceId || !commandType) {
+    throw new HttpsError("invalid-argument", "deviceId and commandType are required.");
+  }
+
+  const effectiveNonce = nonce && nonce.length >= 16 ? nonce : randomUUID().replace(/-/g, "");
+  const now = Date.now();
+  const safeTtlMs = Math.min(Math.max(ttlMs ?? 300_000, 30_000), 900_000);
+  const expiresAtEpochMs = now + safeTtlMs;
+
+  const deviceSnap = await db.collection("devices").doc(deviceId).get();
+  const deviceData = deviceSnap.data();
+  const nonceSnap = await db.collection("commandNonces").doc(effectiveNonce).get();
+
+  const validation = validateCommandRequest({
+    callerUid,
+    deviceOwnerUid: deviceData?.ownerUid as string | undefined,
+    commandType,
+    nonce: effectiveNonce,
+    issuedAtEpochMs: now,
+    expiresAtEpochMs,
+    nowEpochMs: now,
+    nonceAlreadyUsed: nonceSnap.exists,
+  });
+
+  if (!validation.valid) {
+    throw new HttpsError("permission-denied", `Command rejected: ${validation.reason}`);
+  }
+
+  const commandRef = db.collection("commands").doc();
+  const batch = db.batch();
+
+  batch.set(db.collection("commandNonces").doc(effectiveNonce), {
+    ownerUid: callerUid,
+    deviceId,
+    commandId: commandRef.id,
+    issuedAtEpochMs: now,
+  });
+
+  batch.set(commandRef, {
+    commandId: commandRef.id,
+    ownerUid: callerUid,
+    deviceId,
+    commandType,
+    status: "PENDING",
+    nonce: effectiveNonce,
+    issuedAtEpochMs: now,
+    expiresAtEpochMs,
+  });
+
+  batch.set(db.collection("auditLogs").doc(), {
+    ownerUid: callerUid,
+    deviceId,
+    action: `COMMAND_ISSUED:${commandType}`,
+    commandId: commandRef.id,
+    timestampEpochMs: now,
+  });
+
+  await batch.commit();
+
+  const fcmToken = deviceData?.fcmToken as string | undefined;
+  if (fcmToken) {
+    try {
+      await sendHighPriorityCommandPush({
+        fcmToken,
+        commandId: commandRef.id,
+        deviceId,
+        commandType,
+        nonce: effectiveNonce,
+        issuedAtEpochMs: now,
+        expiresAtEpochMs,
+      });
+      await commandRef.update({ status: "DELIVERED", deliveredAtEpochMs: Date.now() });
+    } catch (err) {
+      await db.collection("auditLogs").doc().set({
+        ownerUid: callerUid,
+        deviceId,
+        action: "FCM_DISPATCH_DEFERRED",
+        detail: String(err),
+        timestampEpochMs: Date.now(),
+      });
+    }
+  }
+
+  return {
+    commandId: commandRef.id,
+    nonce: effectiveNonce,
+    status: fcmToken ? "DELIVERED" : "PENDING",
+  };
+});
+
+export const onCommandDocumentCreated = onDocumentCreated("commands/{commandId}", async (event) => {
+  const data = event.data?.data();
+  if (!data) return;
+
+  const deviceId = data.deviceId as string | undefined;
+  const fcmTokenRef = deviceId ? await db.collection("devices").doc(deviceId).get() : null;
+  const fcmToken = fcmTokenRef?.data()?.fcmToken as string | undefined;
+
+  if (data.status === "PENDING" && fcmToken) {
+    try {
+      await sendHighPriorityCommandPush({
+        fcmToken,
+        commandId: event.params.commandId,
+        deviceId: deviceId!,
+        commandType: String(data.commandType),
+        nonce: String(data.nonce),
+        issuedAtEpochMs: Number(data.issuedAtEpochMs),
+        expiresAtEpochMs: Number(data.expiresAtEpochMs),
+      });
+      await event.data?.ref.update({ status: "DELIVERED", deliveredAtEpochMs: Date.now() });
+    } catch (err) {
+      await db.collection("auditLogs").doc().set({
+        ownerUid: data.ownerUid,
+        deviceId,
+        action: "FCM_TRIGGER_ERROR",
+        detail: String(err),
+        timestampEpochMs: Date.now(),
+      });
+    }
+  }
+});
+
+export const onIncidentDocumentCreated = onDocumentCreated("incidents/{incidentId}", async (event) => {
+  const incident = event.data?.data();
+  if (!incident) return;
+
+  const ownerUid = String(incident.ownerUid ?? "");
+  const deviceId = String(incident.deviceId ?? "");
+  if (!ownerUid || !deviceId) return;
+
+  const [ownerSnap, deviceSnap] = await Promise.all([
+    db.collection("owners").doc(ownerUid).get(),
+    db.collection("devices").doc(deviceId).get(),
+  ]);
+
+  const ownerData = ownerSnap.data();
+  const deviceName = String(deviceSnap.data()?.deviceName ?? deviceId);
+  const ownerAlertToken = ownerData?.alertFcmToken as string | undefined;
+
+  if (ownerAlertToken) {
+    await sendOwnerAlertPush({
+      fcmToken: ownerAlertToken,
+      title: `DroidShield Alert: ${incident.type}`,
+      body: `${deviceName} — ${incident.summary ?? "Suspicious activity recorded"}`,
+      incidentId: event.params.incidentId,
+      deviceId,
+    });
+  }
+
+  if (ownerData?.emailAlertsEnabled === true) {
+    const emailResult = await sendVerifiedOwnerEmailIfConfigured({
+      ownerUid,
+      targetEmail: ownerData.alertEmail as string | undefined,
+      deviceName,
+      incidentType: String(incident.type ?? "SECURITY_EVENT"),
+      severity: String(incident.severity ?? "HIGH"),
+      occurredAtEpochMs: Number(incident.occurredAtEpochMs ?? Date.now()),
+      summary: String(incident.summary ?? "Security event recorded."),
+    });
+
+    await db.collection("auditLogs").doc().set({
+      ownerUid,
+      deviceId,
+      action: emailResult.sent ? "ALERT_EMAIL_SENT" : "ALERT_EMAIL_SKIPPED",
+      detail: emailResult.reason ?? "OK",
+      timestampEpochMs: Date.now(),
+    });
+  }
+});

@@ -112,7 +112,17 @@ export const onCommandDocumentCreated = onDocumentCreated("commands/{commandId}"
         issuedAtEpochMs: Number(data.issuedAtEpochMs),
         expiresAtEpochMs: Number(data.expiresAtEpochMs),
       });
-      await event.data?.ref.update({ status: "DELIVERED", deliveredAtEpochMs: Date.now() });
+      // A device can acknowledge the command while FCM is in flight.
+      // Never let the dispatch trigger overwrite ACKNOWLEDGED or a terminal result.
+      await db.runTransaction(async (transaction) => {
+        const current = await transaction.get(event.data!.ref);
+        if (current.data()?.status === "PENDING") {
+          transaction.update(event.data!.ref, {
+            status: "DELIVERED",
+            deliveredAtEpochMs: Date.now(),
+          });
+        }
+      });
     } catch (err) {
       await db.collection("auditLogs").doc().set({
         ownerUid: data.ownerUid,

@@ -9,7 +9,7 @@ export type CommandType =
   | "SYNC_LOCATION"
   | "CAPTURE_EVIDENCE";
 
-export type CommandStatus = "PENDING" | "DELIVERED" | "EXECUTED" | "REJECTED" | "FAILED";
+export type CommandStatus = "PENDING" | "DELIVERED" | "ACKNOWLEDGED" | "EXECUTED" | "REJECTED" | "FAILED";
 
 export type PageKey =
   | "login"
@@ -72,6 +72,7 @@ export interface RemoteCommandRecord {
   nonce: string;
   issuedAtEpochMs: number;
   expiresAtEpochMs: number;
+  acknowledgedAtEpochMs?: number;
   executedAtEpochMs?: number;
   resultMessage?: string;
 }

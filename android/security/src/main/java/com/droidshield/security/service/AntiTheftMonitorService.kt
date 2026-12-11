@@ -89,6 +89,10 @@ class AntiTheftMonitorService : Service(), SensorEventListener {
                 alarmPlayer.stopAlarm()
                 updateNotification("DroidShield Armed", "Alarm silenced by owner.")
             }
+            ACTION_WAKE_COMMAND_STREAM -> {
+                // onCreate attaches the authenticated owner-scoped Firestore listener.
+                updateNotification("DroidShield Protection Active", "Checking pending owner commands.")
+            }
             ACTION_EXECUTE_COMMAND -> {
                 val cmdId = intent.getStringExtra(EXTRA_COMMAND_ID) ?: ""
                 val cmdType = intent.getStringExtra(EXTRA_COMMAND_TYPE)
@@ -264,6 +268,7 @@ class AntiTheftMonitorService : Service(), SensorEventListener {
         const val ACTION_TRIGGER_ALARM = "com.droidshield.action.TRIGGER_ALARM"
         const val ACTION_STOP_ALARM = "com.droidshield.action.STOP_ALARM"
         const val ACTION_EXECUTE_COMMAND = "com.droidshield.action.SERVICE_EXECUTE_COMMAND"
+        const val ACTION_WAKE_COMMAND_STREAM = "com.droidshield.action.WAKE_COMMAND_STREAM"
         const val EXTRA_REASON = "extra_reason"
         const val EXTRA_COMMAND_ID = "extra_command_id"
         const val EXTRA_COMMAND_TYPE = "extra_command_type"
@@ -298,6 +303,13 @@ class AntiTheftMonitorService : Service(), SensorEventListener {
                 action = ACTION_STOP_ALARM
             }
             context.startService(intent)
+        }
+
+        fun wakeCommandStream(context: Context) {
+            val intent = Intent(context, AntiTheftMonitorService::class.java).apply {
+                action = ACTION_WAKE_COMMAND_STREAM
+            }
+            ContextCompat.startForegroundService(context, intent)
         }
 
         fun forwardRemoteCommand(context: Context, commandId: String, commandType: String) {

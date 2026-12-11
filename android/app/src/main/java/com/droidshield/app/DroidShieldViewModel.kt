@@ -8,6 +8,7 @@ import com.droidshield.core.compat.FuntouchCompatibility
 import com.droidshield.core.models.AuditLogEntry
 import com.droidshield.core.models.EvidenceRecord
 import com.droidshield.core.models.LocationSample
+import com.droidshield.core.models.ProtectionAssessment
 import com.droidshield.core.models.ProtectionCapability
 import com.droidshield.core.models.ProtectionSettings
 import com.droidshield.core.models.SecurityIncident
@@ -16,18 +17,21 @@ import com.droidshield.data.cloud.CloudSyncResult
 import com.droidshield.data.repository.ShieldRepositoryProvider
 import com.droidshield.location.LocationCaptureResult
 import com.droidshield.location.LocationCollector
+import com.droidshield.security.admin.DroidShieldDeviceAdminReceiver
 import com.droidshield.security.compat.FuntouchCompatibilityInspector
 import com.droidshield.security.service.AntiTheftMonitorService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 data class AuthUiState(
     val busy: Boolean = false,
     val statusMessage: String? = null,
+    val isError: Boolean = false,
 )
 
 class DroidShieldViewModel(application: Application) : AndroidViewModel(application) {
@@ -42,6 +46,7 @@ class DroidShieldViewModel(application: Application) : AndroidViewModel(applicat
     val evidence: StateFlow<List<EvidenceRecord>> = repo.evidence
     val auditLogs: StateFlow<List<AuditLogEntry>> = repo.auditLogs
     val alarmActive: StateFlow<Boolean> = repo.alarmActive
+    val monitorServiceRunning: StateFlow<Boolean> = repo.monitorServiceRunning
     val failedUnlocks: StateFlow<Int> = repo.failedUnlocks
     val firebaseConfigured: StateFlow<Boolean> = repo.firebaseConfigured
     val cloudConnected: StateFlow<Boolean> = repo.cloudConnected
@@ -53,11 +58,44 @@ class DroidShieldViewModel(application: Application) : AndroidViewModel(applicat
     private val _capabilities = MutableStateFlow(FuntouchCompatibility.evaluateCapabilities(_compatSnapshot.value))
     val capabilities: StateFlow<List<ProtectionCapability>> = _capabilities.asStateFlow()
 
+    val protectionAssessment: StateFlow<ProtectionAssessment> = combine(
+        _compatSnapshot,
+        repo.settings,
+        repo.monitorServiceRunning,
+    ) { snapshot, currentSettings, serviceRunning ->
+        FuntouchCompatibility.assessProtectionPosture(
+            snapshot = snapshot,
+            armedRequested = currentSettings.armed,
+            monitorServiceRunning = serviceRunning,
+            deviceAvailable = true,
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        FuntouchCompatibility.assessProtectionPosture(
+            snapshot = _compatSnapshot.value,
+            armedRequested = repo.settings.value.armed,
+            monitorServiceRunning = repo.monitorServiceRunning.value,
+        ),
+    )
+
     private val _authUiState = MutableStateFlow(AuthUiState())
     val authUiState: StateFlow<AuthUiState> = _authUiState.asStateFlow()
 
+    private val _locationBusy = MutableStateFlow(false)
+    val locationBusy: StateFlow<Boolean> = _locationBusy.asStateFlow()
+
     private val _locationStatus = MutableStateFlow<String?>(null)
     val locationStatus: StateFlow<String?> = _locationStatus.asStateFlow()
+
+    private val _locationUnavailable = MutableStateFlow(false)
+    val locationUnavailable: StateFlow<Boolean> = _locationUnavailable.asStateFlow()
+
+    private val _systemLocationDisabled = MutableStateFlow(false)
+    val systemLocationDisabled: StateFlow<Boolean> = _systemLocationDisabled.asStateFlow()
+
+    private val _actionBanner = MutableStateFlow<String?>(null)
+    val actionBanner: StateFlow<String?> = _actionBanner.asStateFlow()
 
     val isPinConfigured: StateFlow<Boolean> = repo.settings
         .let { flow ->
@@ -69,35 +107,61 @@ class DroidShieldViewModel(application: Application) : AndroidViewModel(applicat
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, repo.settings.value.ownerPinHash.isNotBlank())
 
+    fun clearActionBanner() {
+        _actionBanner.value = null
+    }
+
     fun refreshCompatibility() {
         val snap = FuntouchCompatibilityInspector.inspect(getApplication())
         _compatSnapshot.value = snap
         _capabilities.value = FuntouchCompatibility.evaluateCapabilities(snap)
+        _systemLocationDisabled.value = !locationCollector.isSystemLocationEnabled()
     }
 
     fun toggleArmed(pinInput: String? = null): Boolean {
+        refreshCompatibility()
         val current = settings.value
         if (current.armed && current.ownerPinHash.isNotBlank()) {
             val enteredHash = CommandReplayGuard.sha256(pinInput.orEmpty())
             if (enteredHash != current.ownerPinHash) {
-                _authUiState.value = AuthUiState(statusMessage = "Invalid Owner PIN to disarm.")
+                _actionBanner.value = "Invalid Owner PIN to disarm."
                 return false
             }
         }
         val nextArmed = !current.armed
         if (nextArmed) {
+            val snap = _compatSnapshot.value
+            if (!snap.notificationsGranted) {
+                _actionBanner.value = "Grant Notification permission in Device tab before starting foreground monitor."
+                return false
+            }
             AntiTheftMonitorService.startArmed(getApplication())
-            repo.recordAudit("PROTECTION_ARMED", "Owner armed anti-theft protection")
+            repo.recordAudit("PROTECTION_ARMED", "Owner started anti-theft monitor")
+            _actionBanner.value = if (snap.deviceAdminEnabled && snap.fineLocationGranted && snap.batteryUnrestricted) {
+                "Monitoring started with full device readiness."
+            } else {
+                "Monitor started in partial mode — complete missing setup in Device tab."
+            }
         } else {
             AntiTheftMonitorService.stopMonitoring(getApplication())
-            repo.recordAudit("PROTECTION_DISARMED", "Owner disarmed anti-theft protection")
+            repo.recordAudit("PROTECTION_DISARMED", "Owner stopped anti-theft monitor")
+            _actionBanner.value = "Monitoring stopped."
         }
         syncDevice()
         return true
     }
 
+    fun lockDeviceNow() {
+        val locked = DroidShieldDeviceAdminReceiver.lockNow(getApplication())
+        if (locked) {
+            repo.recordAudit("DEVICE_LOCKED", "Owner triggered immediate lock via DevicePolicyManager")
+        } else {
+            _actionBanner.value = "Enable Device Administrator in Device tab to use remote/quick lock."
+        }
+    }
+
     fun triggerAlarm() {
-        AntiTheftMonitorService.triggerAlarm(getApplication(), "Manual owner alarm test")
+        AntiTheftMonitorService.triggerAlarm(getApplication(), "Manual owner alarm trigger")
         syncDevice()
     }
 
@@ -105,7 +169,7 @@ class DroidShieldViewModel(application: Application) : AndroidViewModel(applicat
         val current = settings.value
         if (current.armed && current.ownerPinHash.isNotBlank()) {
             if (CommandReplayGuard.sha256(pinInput.orEmpty()) != current.ownerPinHash) {
-                _authUiState.value = AuthUiState(statusMessage = "Invalid Owner PIN to silence alarm.")
+                _actionBanner.value = "Invalid Owner PIN to silence alarm."
                 return false
             }
         }
@@ -114,15 +178,45 @@ class DroidShieldViewModel(application: Application) : AndroidViewModel(applicat
         return true
     }
 
+    fun resolveIncident(incidentId: String) {
+        repo.resolveIncident(incidentId)
+    }
+
+    fun purgeExpiredEvidence() {
+        val removed = repo.purgeExpiredEvidence()
+        _actionBanner.value = if (removed > 0) {
+            "Purged $removed expired evidence file(s)."
+        } else {
+            "No local evidence files exceeded the retention window."
+        }
+    }
+
+    fun addTrustedDevice(label: String) {
+        val clean = label.trim()
+        if (clean.isEmpty()) return
+        repo.updateSettings { s ->
+            if (s.trustedDeviceLabels.contains(clean)) s
+            else s.copy(trustedDeviceLabels = s.trustedDeviceLabels + clean)
+        }
+        repo.recordAudit("TRUSTED_DEVICE_ADDED", clean)
+    }
+
+    fun removeTrustedDevice(label: String) {
+        repo.updateSettings { s ->
+            s.copy(trustedDeviceLabels = s.trustedDeviceLabels.filterNot { it == label })
+        }
+        repo.recordAudit("TRUSTED_DEVICE_REMOVED", label)
+    }
+
     fun updateProtectionRules(transform: (ProtectionSettings) -> ProtectionSettings) {
         repo.updateSettings(transform)
-        repo.recordAudit("SETTINGS_UPDATED", "Updated anti-theft rules")
+        repo.recordAudit("SETTINGS_UPDATED", "Updated protection rules")
         syncDevice()
     }
 
     fun setOwnerPin(pin: String) {
         if (pin.length < 4) {
-            _authUiState.value = AuthUiState(statusMessage = "Owner PIN must be at least 4 digits.")
+            _authUiState.value = AuthUiState(statusMessage = "Owner PIN must be at least 4 digits.", isError = true)
             return
         }
         val hash = CommandReplayGuard.sha256(pin)
@@ -133,18 +227,30 @@ class DroidShieldViewModel(application: Application) : AndroidViewModel(applicat
 
     fun captureLocationNow() {
         viewModelScope.launch {
-            _locationStatus.value = "Requesting location fix..."
+            _locationBusy.value = true
+            _locationUnavailable.value = false
+            _locationStatus.value = "Acquiring GPS / Fused fix..."
             when (val res = locationCollector.captureCurrentLocation()) {
                 is LocationCaptureResult.Captured -> {
-                    _locationStatus.value = "Captured (${res.sample.provider}, ±${res.sample.accuracyMeters.toInt()}m)"
+                    _systemLocationDisabled.value = false
+                    _locationUnavailable.value = false
+                    _locationStatus.value = "${res.sample.provider} fix (±${res.sample.accuracyMeters.toInt()}m)"
                 }
                 is LocationCaptureResult.PermissionMissing -> {
-                    _locationStatus.value = "Location permission missing. Grant permission in Device tab."
+                    _locationUnavailable.value = true
+                    _locationStatus.value = "Location permission missing — grant access in Device tab."
+                }
+                is LocationCaptureResult.SystemLocationDisabled -> {
+                    _systemLocationDisabled.value = true
+                    _locationUnavailable.value = true
+                    _locationStatus.value = "Device Location Services are turned OFF."
                 }
                 is LocationCaptureResult.Unavailable -> {
+                    _locationUnavailable.value = true
                     _locationStatus.value = res.reason
                 }
             }
+            _locationBusy.value = false
         }
     }
 
@@ -158,11 +264,12 @@ class DroidShieldViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 is CloudSyncResult.NotConfigured -> {
                     _authUiState.value = AuthUiState(
-                        statusMessage = "Firebase not configured yet: place google-services.json in android/app/ and rebuild.",
+                        statusMessage = "Firebase not configured locally (add android/app/google-services.json).",
+                        isError = true,
                     )
                 }
                 is CloudSyncResult.Failure -> {
-                    _authUiState.value = AuthUiState(statusMessage = res.message)
+                    _authUiState.value = AuthUiState(statusMessage = res.message, isError = true)
                 }
                 is CloudSyncResult.Unauthenticated -> Unit
             }
@@ -174,16 +281,17 @@ class DroidShieldViewModel(application: Application) : AndroidViewModel(applicat
             _authUiState.value = AuthUiState(busy = true, statusMessage = "Registering owner account...")
             when (val res = repo.registerOwner(email, password)) {
                 is CloudSyncResult.Success -> {
-                    _authUiState.value = AuthUiState(statusMessage = "Registered $email (verification email sent)")
+                    _authUiState.value = AuthUiState(statusMessage = "Registered $email (verification sent)")
                     syncDevice()
                 }
                 is CloudSyncResult.NotConfigured -> {
                     _authUiState.value = AuthUiState(
-                        statusMessage = "Firebase not configured yet: place google-services.json in android/app/ and rebuild.",
+                        statusMessage = "Firebase not configured locally (add android/app/google-services.json).",
+                        isError = true,
                     )
                 }
                 is CloudSyncResult.Failure -> {
-                    _authUiState.value = AuthUiState(statusMessage = res.message)
+                    _authUiState.value = AuthUiState(statusMessage = res.message, isError = true)
                 }
                 is CloudSyncResult.Unauthenticated -> Unit
             }
@@ -200,18 +308,19 @@ class DroidShieldViewModel(application: Application) : AndroidViewModel(applicat
             refreshCompatibility()
             when (val res = repo.registerAndSyncDevice(_compatSnapshot.value)) {
                 is CloudSyncResult.Success -> {
-                    _authUiState.value = _authUiState.value.copy(statusMessage = "Device synced to Firebase.")
+                    _authUiState.value = _authUiState.value.copy(statusMessage = "Device synced to Firebase.", isError = false)
                 }
                 is CloudSyncResult.NotConfigured -> {
                     _authUiState.value = _authUiState.value.copy(
-                        statusMessage = "Local mode active (add android/app/google-services.json to enable Firebase sync).",
+                        statusMessage = "Local mode active (add android/app/google-services.json for cloud sync).",
+                        isError = false,
                     )
                 }
                 is CloudSyncResult.Unauthenticated -> {
-                    _authUiState.value = _authUiState.value.copy(statusMessage = "Sign in to sync device to cloud.")
+                    _authUiState.value = _authUiState.value.copy(statusMessage = "Sign in to enable cloud sync.", isError = false)
                 }
                 is CloudSyncResult.Failure -> {
-                    _authUiState.value = _authUiState.value.copy(statusMessage = res.message)
+                    _authUiState.value = _authUiState.value.copy(statusMessage = res.message, isError = true)
                 }
             }
         }

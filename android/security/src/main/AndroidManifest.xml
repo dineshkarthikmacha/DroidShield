@@ -2,6 +2,7 @@
     <application>
         <receiver
             android:name=".admin.DroidShieldDeviceAdminReceiver"
+            android:directBootAware="true"
             android:exported="true"
             android:permission="android.permission.BIND_DEVICE_ADMIN">
             <meta-data
@@ -17,8 +18,10 @@
 
         <receiver
             android:name=".receiver.DeviceEventReceiver"
+            android:directBootAware="true"
             android:exported="true">
             <intent-filter>
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.ACTION_POWER_DISCONNECTED" />
                 <action android:name="android.intent.action.ACTION_SHUTDOWN" />
@@ -29,6 +32,7 @@
 
         <service
             android:name=".service.AntiTheftMonitorService"
+            android:directBootAware="true"
             android:exported="false"
             android:foregroundServiceType="location|dataSync|mediaPlayback" />
 

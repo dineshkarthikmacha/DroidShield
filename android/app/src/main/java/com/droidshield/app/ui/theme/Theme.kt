@@ -2,38 +2,52 @@ package com.droidshield.app.ui.theme
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.graphics.Color
+import androidx.compose.runtime.CompositionLocalProvider
 
-val SocBackground = Color(0xFF090D16)
-val SocSurface = Color(0xFF111827)
-val SocSurfaceVariant = Color(0xFF1A2333)
-val SocCyan = Color(0xFF22D3EE)
-val SocEmerald = Color(0xFF10B981)
-val SocAmber = Color(0xFFF59E0B)
-val SocCrimson = Color(0xFFEF4444)
-val SocTextPrimary = Color(0xFFF3F4F6)
-val SocTextMuted = Color(0xFF9CA3AF)
-
-private val DroidShieldColorScheme = darkColorScheme(
+private val DarkSocColorScheme = darkColorScheme(
     primary = SocCyan,
-    onPrimary = Color(0xFF042F2E),
+    onPrimary = SocNavyDeep,
     secondary = SocEmerald,
-    onSecondary = Color(0xFF022C22),
+    onSecondary = SocNavyDeep,
     tertiary = SocAmber,
     error = SocCrimson,
-    background = SocBackground,
+    background = SocNavyDeep,
     onBackground = SocTextPrimary,
-    surface = SocSurface,
+    surface = SocGraphite,
     onSurface = SocTextPrimary,
-    surfaceVariant = SocSurfaceVariant,
-    onSurfaceVariant = SocTextMuted,
+    surfaceVariant = SocSurfaceElevated,
+    onSurfaceVariant = SocTextSecondary,
+    outline = SocBorderSubtle,
+)
+
+private val LightSocColorScheme = lightColorScheme(
+    primary = SocCyanMuted,
+    onPrimary = SocLightSurface,
+    secondary = SocEmerald,
+    onSecondary = SocLightSurface,
+    tertiary = SocAmber,
+    error = SocCrimson,
+    background = SocLightBg,
+    onBackground = SocLightText,
+    surface = SocLightSurface,
+    onSurface = SocLightText,
+    surfaceVariant = SocLightSurfaceVariant,
+    onSurfaceVariant = SocLightTextMuted,
+    outline = SocLightBorder,
 )
 
 @Composable
-fun DroidShieldTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = DroidShieldColorScheme,
-        content = content,
-    )
+fun DroidShieldTheme(
+    darkTheme: Boolean = true,
+    content: @Composable () -> Unit,
+) {
+    CompositionLocalProvider(LocalSocSpacing provides SocSpacing()) {
+        MaterialTheme(
+            colorScheme = if (darkTheme) DarkSocColorScheme else LightSocColorScheme,
+            typography = SocTypography,
+            content = content,
+        )
+    }
 }

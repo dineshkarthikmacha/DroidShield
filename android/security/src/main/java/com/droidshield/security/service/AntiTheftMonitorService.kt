@@ -56,6 +56,7 @@ class AntiTheftMonitorService : Service(), SensorEventListener {
         locationCollector = LocationCollector(this)
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         startForegroundCompat()
+        ShieldRepositoryProvider.get(this).setMonitorServiceRunning(true)
         registerSensors()
         startHeartbeatAndCommandListener()
     }
@@ -72,6 +73,7 @@ class AntiTheftMonitorService : Service(), SensorEventListener {
             ACTION_STOP_MONITOR -> {
                 alarmPlayer.stopAlarm()
                 repo.updateSettings { it.copy(armed = false) }
+                repo.setMonitorServiceRunning(false)
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
@@ -227,6 +229,7 @@ class AntiTheftMonitorService : Service(), SensorEventListener {
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
     override fun onDestroy() {
+        ShieldRepositoryProvider.get(this).setMonitorServiceRunning(false)
         sensorManager?.unregisterListener(this)
         alarmPlayer.stopAlarm()
         serviceScope.cancel()

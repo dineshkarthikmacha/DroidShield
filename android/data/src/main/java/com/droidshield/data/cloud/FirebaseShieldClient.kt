@@ -185,6 +185,8 @@ class FirebaseShieldClient(private val context: Context) {
                 "latitude" to incident.latitude,
                 "longitude" to incident.longitude,
                 "evidenceId" to incident.evidenceId,
+                "evidenceRefs" to incident.evidenceRefs,
+                "processingStatus" to incident.processingStatus.name,
             )
             FirebaseFirestore.getInstance()
                 .collection("incidents")

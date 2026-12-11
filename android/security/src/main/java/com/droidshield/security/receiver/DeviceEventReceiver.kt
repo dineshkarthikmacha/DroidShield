@@ -17,8 +17,8 @@ class DeviceEventReceiver : BroadcastReceiver() {
         val settings = repo.settings.value
 
         when (intent.action) {
-            Intent.ACTION_BOOT_COMPLETED -> {
-                repo.recordAudit("DEVICE_BOOT", "Device boot completed.")
+            Intent.ACTION_LOCKED_BOOT_COMPLETED, Intent.ACTION_BOOT_COMPLETED -> {
+                repo.recordAudit("DEVICE_BOOT", "Device boot broadcast (${intent.action}).")
                 if (settings.armed && settings.autoStartOnBoot) {
                     runCatching { AntiTheftMonitorService.startArmed(context) }
                 }

@@ -5,8 +5,12 @@ import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.hardware.Sensor
+import android.hardware.SensorManager
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
@@ -20,6 +24,8 @@ object FuntouchCompatibilityInspector {
     fun inspect(context: Context): DeviceCompatSnapshot {
         val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        val sm = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+
         val batteryUnrestricted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             pm.isIgnoringBatteryOptimizations(context.packageName)
         } else {
@@ -54,9 +60,25 @@ object FuntouchCompatibilityInspector {
             Manifest.permission.CAMERA,
         ) == PackageManager.PERMISSION_GRANTED
 
-        val funtouchVersion = readSystemProp("ro.vivo.os.version")
+        val rawOs = readSystemProp("ro.vivo.os.version")
             .ifBlank { readSystemProp("ro.vivo.rom.version") }
             .ifBlank { Build.DISPLAY }
+
+        val funtouchVersion = when {
+            rawOs.isBlank() -> "Android ${Build.VERSION.RELEASE}"
+            rawOs == "5.0" && Build.VERSION.SDK_INT >= 34 -> "Funtouch OS 14 (5.0)"
+            rawOs.startsWith("Funtouch", ignoreCase = true) -> rawOs
+            else -> "Funtouch OS ($rawOs)"
+        }
+
+        val batteryIntent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+        val pct = if (level >= 0 && scale > 0) (level * 100) / scale else -1
+        val status = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL
+        val tempTenths = batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
 
         return DeviceCompatSnapshot(
             manufacturer = Build.MANUFACTURER,
@@ -70,6 +92,10 @@ object FuntouchCompatibilityInspector {
             backgroundLocationGranted = bgLocationGranted,
             cameraGranted = cameraGranted,
             isDeviceOwner = dpm.isDeviceOwnerApp(context.packageName),
+            batteryLevelPercent = pct,
+            isCharging = charging,
+            batteryTemperatureCelsius = tempTenths / 10f,
+            hasAccelerometer = sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) != null,
         )
     }
 

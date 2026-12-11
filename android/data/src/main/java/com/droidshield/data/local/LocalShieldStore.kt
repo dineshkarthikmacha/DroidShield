@@ -2,8 +2,10 @@ package com.droidshield.data.local
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.ContextCompat
 import com.droidshield.core.models.AuditLogEntry
 import com.droidshield.core.models.EvidenceRecord
+import com.droidshield.core.models.IncidentProcessingStatus
 import com.droidshield.core.models.IncidentType
 import com.droidshield.core.models.LocationSample
 import com.droidshield.core.models.ProtectionSettings
@@ -11,12 +13,18 @@ import com.droidshield.core.models.SecurityIncident
 import com.droidshield.core.models.Severity
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.util.UUID
 
 class LocalShieldStore(context: Context) {
 
+    // Device-protected storage keeps anti-theft state available even in Direct Boot / before first unlock.
+    private val storageContext: Context =
+        ContextCompat.createDeviceProtectedStorageContext(context.applicationContext)
+            ?: context.applicationContext
+
     private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        storageContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     fun getOrCreateDeviceId(): String {
         val existing = prefs.getString(KEY_DEVICE_ID, null)
@@ -60,6 +68,12 @@ class LocalShieldStore(context: Context) {
     }
 
     fun getProtectionSettings(): ProtectionSettings {
+        val trustedRaw = prefs.getString(KEY_TRUSTED_DEVICES, null)
+        val trustedList = trustedRaw
+            ?.split("|")
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?: emptyList()
         return ProtectionSettings(
             armed = prefs.getBoolean(KEY_ARMED, false),
             stolenMode = prefs.getBoolean(KEY_STOLEN, false),
@@ -71,6 +85,9 @@ class LocalShieldStore(context: Context) {
             ownerPinHash = prefs.getString(KEY_OWNER_PIN_HASH, "") ?: "",
             emailAlertsEnabled = prefs.getBoolean(KEY_EMAIL_ALERTS, false),
             pushAlertsEnabled = prefs.getBoolean(KEY_PUSH_ALERTS, true),
+            evidenceRetentionDays = prefs.getInt(KEY_EVIDENCE_RETENTION_DAYS, 30),
+            stripExifMetadata = prefs.getBoolean(KEY_STRIP_EXIF, true),
+            trustedDeviceLabels = trustedList,
         )
     }
 
@@ -86,6 +103,9 @@ class LocalShieldStore(context: Context) {
             .putString(KEY_OWNER_PIN_HASH, settings.ownerPinHash)
             .putBoolean(KEY_EMAIL_ALERTS, settings.emailAlertsEnabled)
             .putBoolean(KEY_PUSH_ALERTS, settings.pushAlertsEnabled)
+            .putInt(KEY_EVIDENCE_RETENTION_DAYS, settings.evidenceRetentionDays)
+            .putBoolean(KEY_STRIP_EXIF, settings.stripExifMetadata)
+            .putString(KEY_TRUSTED_DEVICES, settings.trustedDeviceLabels.joinToString("|"))
             .apply()
     }
 
@@ -150,6 +170,17 @@ class LocalShieldStore(context: Context) {
             buildList {
                 for (i in 0 until arr.length()) {
                     val obj = arr.getJSONObject(i)
+                    val refsJson = obj.optJSONArray("evidenceRefs")
+                    val refs = buildList {
+                        if (refsJson != null) {
+                            for (j in 0 until refsJson.length()) {
+                                add(refsJson.getString(j))
+                            }
+                        }
+                    }
+                    val statusName = obj.optString("processingStatus", IncidentProcessingStatus.RECORDED.name)
+                    val status = runCatching { IncidentProcessingStatus.valueOf(statusName) }
+                        .getOrDefault(IncidentProcessingStatus.RECORDED)
                     add(
                         SecurityIncident(
                             incidentId = obj.getString("incidentId"),
@@ -161,6 +192,8 @@ class LocalShieldStore(context: Context) {
                             latitude = if (obj.has("latitude") && !obj.isNull("latitude")) obj.getDouble("latitude") else null,
                             longitude = if (obj.has("longitude") && !obj.isNull("longitude")) obj.getDouble("longitude") else null,
                             evidenceId = obj.optString("evidenceId").takeIf { it.isNotBlank() },
+                            evidenceRefs = refs,
+                            processingStatus = status,
                         ),
                     )
                 }
@@ -168,10 +201,10 @@ class LocalShieldStore(context: Context) {
         }.getOrDefault(emptyList())
     }
 
-    fun appendIncident(incident: SecurityIncident): List<SecurityIncident> {
-        val updated = (listOf(incident) + getIncidents()).take(MAX_INCIDENTS)
+    fun saveIncidents(list: List<SecurityIncident>): List<SecurityIncident> {
+        val trimmed = list.take(MAX_INCIDENTS)
         val arr = JSONArray()
-        updated.forEach { item ->
+        trimmed.forEach { item ->
             arr.put(
                 JSONObject().apply {
                     put("incidentId", item.incidentId)
@@ -183,11 +216,23 @@ class LocalShieldStore(context: Context) {
                     if (item.latitude != null) put("latitude", item.latitude)
                     if (item.longitude != null) put("longitude", item.longitude)
                     if (item.evidenceId != null) put("evidenceId", item.evidenceId)
+                    put("evidenceRefs", JSONArray(item.evidenceRefs))
+                    put("processingStatus", item.processingStatus.name)
                 },
             )
         }
         prefs.edit().putString(KEY_INCIDENTS, arr.toString()).apply()
-        return updated
+        return trimmed
+    }
+
+    fun appendIncident(incident: SecurityIncident): List<SecurityIncident> {
+        return saveIncidents(listOf(incident) + getIncidents().filterNot { it.incidentId == incident.incidentId })
+    }
+
+    fun updateIncident(updated: SecurityIncident): List<SecurityIncident> {
+        val existing = getIncidents()
+        val replaced = existing.map { if (it.incidentId == updated.incidentId) updated else it }
+        return saveIncidents(replaced)
     }
 
     fun getEvidence(): List<EvidenceRecord> {
@@ -218,8 +263,20 @@ class LocalShieldStore(context: Context) {
     fun appendEvidence(record: EvidenceRecord): List<EvidenceRecord> {
         val updated = (listOf(record) + getEvidence().filterNot { it.evidenceId == record.evidenceId })
             .take(MAX_EVIDENCE)
+        return saveEvidenceList(updated)
+    }
+
+    fun purgeExpiredEvidence(retentionDays: Int, nowEpochMs: Long = System.currentTimeMillis()): List<EvidenceRecord> {
+        val cutoff = nowEpochMs - retentionDays.toLong() * 86_400_000L
+        val current = getEvidence()
+        val (kept, expired) = current.partition { it.capturedAtEpochMs >= cutoff }
+        expired.forEach { rec -> runCatching { File(rec.localPath).delete() } }
+        return saveEvidenceList(kept)
+    }
+
+    private fun saveEvidenceList(list: List<EvidenceRecord>): List<EvidenceRecord> {
         val arr = JSONArray()
-        updated.forEach { item ->
+        list.forEach { item ->
             arr.put(
                 JSONObject().apply {
                     put("evidenceId", item.evidenceId)
@@ -235,7 +292,7 @@ class LocalShieldStore(context: Context) {
             )
         }
         prefs.edit().putString(KEY_EVIDENCE, arr.toString()).apply()
-        return updated
+        return list
     }
 
     fun getAuditLogs(): List<AuditLogEntry> {
@@ -296,6 +353,9 @@ class LocalShieldStore(context: Context) {
         private const val KEY_OWNER_PIN_HASH = "owner_pin_hash"
         private const val KEY_EMAIL_ALERTS = "email_alerts_enabled"
         private const val KEY_PUSH_ALERTS = "push_alerts_enabled"
+        private const val KEY_EVIDENCE_RETENTION_DAYS = "evidence_retention_days"
+        private const val KEY_STRIP_EXIF = "strip_exif_metadata"
+        private const val KEY_TRUSTED_DEVICES = "trusted_devices"
         private const val KEY_SEEN_NONCES = "seen_nonces"
         private const val KEY_LOCATIONS = "locations_json"
         private const val KEY_INCIDENTS = "incidents_json"

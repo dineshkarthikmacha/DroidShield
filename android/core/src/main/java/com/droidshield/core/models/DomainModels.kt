@@ -18,6 +18,30 @@ enum class Severity {
     CRITICAL,
 }
 
+enum class IncidentProcessingStatus {
+    RECORDED,
+    LOCAL_PENDING_SYNC,
+    SYNCED_CLOUD,
+    RESOLVED,
+}
+
+enum class ProtectionPosture {
+    FULLY_CONFIGURED,
+    PARTIALLY_CONFIGURED,
+    NOT_PROTECTED,
+    MONITORING,
+    DEVICE_UNAVAILABLE,
+}
+
+data class ProtectionAssessment(
+    val posture: ProtectionPosture,
+    val readinessPercent: Int,
+    val label: String,
+    val summary: String,
+    val missingRequirements: List<String>,
+    val isOperational: Boolean,
+)
+
 enum class CommandType {
     ALARM_START,
     ALARM_STOP,
@@ -68,6 +92,8 @@ data class SecurityIncident(
     val latitude: Double? = null,
     val longitude: Double? = null,
     val evidenceId: String? = null,
+    val evidenceRefs: List<String> = emptyList(),
+    val processingStatus: IncidentProcessingStatus = IncidentProcessingStatus.RECORDED,
 )
 
 data class EvidenceRecord(
@@ -103,6 +129,9 @@ data class ProtectionSettings(
     val ownerPinHash: String = "",
     val emailAlertsEnabled: Boolean = false,
     val pushAlertsEnabled: Boolean = true,
+    val evidenceRetentionDays: Int = 30,
+    val stripExifMetadata: Boolean = true,
+    val trustedDeviceLabels: List<String> = emptyList(),
 )
 
 data class DeviceRecord(

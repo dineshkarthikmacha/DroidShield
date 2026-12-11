@@ -8,6 +8,7 @@ import com.droidshield.core.models.AuditLogEntry
 import com.droidshield.core.models.CommandStatus
 import com.droidshield.core.models.DeviceRecord
 import com.droidshield.core.models.EvidenceRecord
+import com.droidshield.core.models.IncidentProcessingStatus
 import com.droidshield.core.models.IncidentType
 import com.droidshield.core.models.LocationSample
 import com.droidshield.core.models.ProtectionSettings
@@ -61,6 +62,9 @@ class ShieldRepository(private val context: Context) {
     private val _alarmActive = MutableStateFlow(localStore.isAlarmActive())
     val alarmActive: StateFlow<Boolean> = _alarmActive.asStateFlow()
 
+    private val _monitorServiceRunning = MutableStateFlow(false)
+    val monitorServiceRunning: StateFlow<Boolean> = _monitorServiceRunning.asStateFlow()
+
     private val _failedUnlocks = MutableStateFlow(localStore.getFailedUnlockCount())
     val failedUnlocks: StateFlow<Int> = _failedUnlocks.asStateFlow()
 
@@ -91,6 +95,10 @@ class ShieldRepository(private val context: Context) {
     fun setAlarmActive(active: Boolean) {
         localStore.setAlarmActive(active)
         _alarmActive.value = active
+    }
+
+    fun setMonitorServiceRunning(running: Boolean) {
+        _monitorServiceRunning.value = running
     }
 
     fun setFailedUnlockCount(count: Int) {
@@ -125,6 +133,11 @@ class ShieldRepository(private val context: Context) {
         evidenceId: String? = null,
     ): SecurityIncident {
         val lastLoc = _locations.value.firstOrNull()
+        val initialStatus = if (firebaseClient.isFirebaseConfigured() && firebaseClient.currentUserUid() != null) {
+            IncidentProcessingStatus.LOCAL_PENDING_SYNC
+        } else {
+            IncidentProcessingStatus.RECORDED
+        }
         val incident = SecurityIncident(
             incidentId = "inc-${UUID.randomUUID().toString().take(12)}",
             deviceId = deviceId,
@@ -135,11 +148,37 @@ class ShieldRepository(private val context: Context) {
             latitude = lastLoc?.latitude,
             longitude = lastLoc?.longitude,
             evidenceId = evidenceId,
+            evidenceRefs = listOfNotNull(evidenceId),
+            processingStatus = initialStatus,
         )
         _incidents.value = localStore.appendIncident(incident)
         recordAudit("INCIDENT:${type.name}", summary)
-        scope.launch { firebaseClient.pushIncident(incident) }
+        scope.launch {
+            val res = firebaseClient.pushIncident(incident)
+            if (res is CloudSyncResult.Success) {
+                val synced = incident.copy(processingStatus = IncidentProcessingStatus.SYNCED_CLOUD)
+                _incidents.value = localStore.updateIncident(synced)
+            }
+        }
         return incident
+    }
+
+    fun resolveIncident(incidentId: String) {
+        val target = _incidents.value.firstOrNull { it.incidentId == incidentId } ?: return
+        val resolved = target.copy(processingStatus = IncidentProcessingStatus.RESOLVED)
+        _incidents.value = localStore.updateIncident(resolved)
+        recordAudit("INCIDENT_RESOLVED", "Marked $incidentId as resolved")
+    }
+
+    fun purgeExpiredEvidence(): Int {
+        val before = _evidence.value.size
+        val remaining = localStore.purgeExpiredEvidence(_settings.value.evidenceRetentionDays)
+        _evidence.value = remaining
+        val removed = (before - remaining.size).coerceAtLeast(0)
+        if (removed > 0) {
+            recordAudit("EVIDENCE_PURGED", "Purged $removed expired evidence item(s)")
+        }
+        return removed
     }
 
     fun recordEvidence(
@@ -162,6 +201,15 @@ class ShieldRepository(private val context: Context) {
             authorizationNote = authorizationNote,
         )
         _evidence.value = localStore.appendEvidence(record)
+        if (incidentId != null) {
+            _incidents.value.firstOrNull { it.incidentId == incidentId }?.let { inc ->
+                val updated = inc.copy(
+                    evidenceId = inc.evidenceId ?: record.evidenceId,
+                    evidenceRefs = (inc.evidenceRefs + record.evidenceId).distinct(),
+                )
+                _incidents.value = localStore.updateIncident(updated)
+            }
+        }
         recordAudit("EVIDENCE_CAPTURED", authorizationNote)
         scope.launch {
             val res = firebaseClient.uploadEvidence(record)

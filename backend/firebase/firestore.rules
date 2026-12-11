@@ -92,8 +92,8 @@ service cloud.firestore {
         && request.resource.data.ownerUid == resource.data.ownerUid
         && request.resource.data.nonce == resource.data.nonce
         && request.resource.data.commandType == resource.data.commandType
-        && resource.data.status in ['PENDING', 'DELIVERED']
-        && request.resource.data.status in ['DELIVERED', 'EXECUTED', 'REJECTED', 'FAILED'];
+        && resource.data.status in ['PENDING', 'DELIVERED', 'ACKNOWLEDGED']
+        && request.resource.data.status in ['DELIVERED', 'ACKNOWLEDGED', 'EXECUTED', 'REJECTED', 'FAILED'];
       allow delete: if false;
     }
 

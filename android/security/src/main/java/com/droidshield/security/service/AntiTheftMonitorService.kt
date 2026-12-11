@@ -18,6 +18,7 @@ import com.droidshield.core.models.CommandType
 import com.droidshield.core.models.IncidentType
 import com.droidshield.core.models.Severity
 import com.droidshield.data.repository.ShieldRepositoryProvider
+import com.droidshield.location.LocationCaptureResult
 import com.droidshield.location.LocationCollector
 import com.droidshield.notifications.AlertNotifier
 import com.droidshield.security.admin.DroidShieldDeviceAdminReceiver
@@ -138,18 +139,31 @@ class AntiTheftMonitorService : Service(), SensorEventListener {
             }
             CommandType.SYNC_LOCATION -> {
                 serviceScope.launch {
-                    locationCollector.captureCurrentLocation()
-                    repo.reportCommandOutcome(commandId, CommandStatus.EXECUTED, "Location sync attempted.")
+                    when (val result = locationCollector.captureCurrentLocation()) {
+                        is LocationCaptureResult.Captured -> repo.reportCommandOutcome(
+                            commandId,
+                            CommandStatus.EXECUTED,
+                            "Location fix captured at ${result.sample.recordedAtEpochMs}; cloud synchronization queued.",
+                        )
+                        LocationCaptureResult.PermissionMissing -> repo.reportCommandOutcome(
+                            commandId, CommandStatus.FAILED, "Location permission is not granted.",
+                        )
+                        LocationCaptureResult.SystemLocationDisabled -> repo.reportCommandOutcome(
+                            commandId, CommandStatus.FAILED, "System location services are disabled.",
+                        )
+                        is LocationCaptureResult.Unavailable -> repo.reportCommandOutcome(
+                            commandId, CommandStatus.FAILED, result.reason,
+                        )
+                    }
                 }
             }
             CommandType.CAPTURE_EVIDENCE -> {
                 val started = AuthorizedEvidenceCaptureActivity.launchFromBackgroundIfPermitted(
                     context = this,
                     note = "Remote owner-requested authorized evidence capture",
+                    commandId = commandId,
                 )
-                if (started) {
-                    repo.reportCommandOutcome(commandId, CommandStatus.EXECUTED, "Authorized foreground capture launched.")
-                } else {
+                if (!started) {
                     repo.reportCommandOutcome(
                         commandId,
                         CommandStatus.FAILED,

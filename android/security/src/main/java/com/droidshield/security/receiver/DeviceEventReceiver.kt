@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import com.droidshield.core.models.IncidentType
 import com.droidshield.core.models.Severity
-import com.droidshield.core.security.RemoteCommandContract
 import com.droidshield.data.repository.ShieldRepositoryProvider
 import com.droidshield.notifications.AlertNotifier
 import com.droidshield.security.service.AntiTheftMonitorService
@@ -54,11 +53,6 @@ class DeviceEventReceiver : BroadcastReceiver() {
                         summary = "SIM state changed to $state while armed.",
                     )
                 }
-            }
-            RemoteCommandContract.ACTION_WAKE_COMMAND_STREAM -> {
-                // FCM is only a wake-up signal. The owner-scoped Firestore listener
-                // is the sole command source and performs nonce/expiry validation.
-                runCatching { AntiTheftMonitorService.wakeCommandStream(context) }
             }
         }
     }

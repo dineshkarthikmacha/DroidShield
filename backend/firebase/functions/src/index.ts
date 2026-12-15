@@ -1,7 +1,6 @@
 import * as admin from "firebase-admin";
 import { onDocumentCreated } from "firebase-functions/v2/firestore";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
-import { randomUUID } from "crypto";
 import { validateCommandRequest } from "./validation";
 import {
   sendHighPriorityCommandPush,
@@ -9,8 +8,111 @@ import {
   sendVerifiedOwnerEmailIfConfigured,
 } from "./notifications";
 
+import {
+  AuthError,
+  claimCommandLogic,
+  completeCommandLogic,
+  enrollDeviceKeyLogic,
+  revokeDeviceKeyLogic,
+  type DeviceAuthTx,
+  type StoredCommand,
+  type StoredDeviceKey,
+} from "./deviceAuth";
+
 admin.initializeApp();
 const db = admin.firestore();
+
+/** Adapts the pure device-auth logic to a Firestore transaction (reads first, writes staged). */
+async function runDeviceAuth<T>(fn: (tx: DeviceAuthTx) => Promise<T>): Promise<T> {
+  try {
+    return await db.runTransaction(async (t) => {
+      const staged: Array<() => void> = [];
+      const adapter: DeviceAuthTx = {
+        getCommand: async (id) => {
+          const snap = await t.get(db.collection("commands").doc(id));
+          return snap.exists ? (snap.data() as StoredCommand) : undefined;
+        },
+        updateCommand: (id, patch) => staged.push(() => t.update(db.collection("commands").doc(id), patch)),
+        getDeviceKey: async (id) => {
+          const snap = await t.get(db.collection("deviceKeys").doc(id));
+          return snap.exists ? (snap.data() as StoredDeviceKey) : undefined;
+        },
+        setDeviceKey: (id, key) => staged.push(() => t.set(db.collection("deviceKeys").doc(id), key)),
+        deviceOwnerUid: async (id) => {
+          const snap = await t.get(db.collection("devices").doc(id));
+          return snap.data()?.ownerUid as string | undefined;
+        },
+        audit: (e) => staged.push(() => t.create(db.collection("auditLogs").doc(), { ...e, timestampEpochMs: Date.now() })),
+      };
+      const result = await fn(adapter);
+      staged.forEach((write) => write());
+      return result;
+    });
+  } catch (err) {
+    if (err instanceof AuthError) throw new HttpsError(err.code, err.message);
+    throw err;
+  }
+}
+
+function str(v: unknown): string {
+  return typeof v === "string" ? v : "";
+}
+
+export const enrollDeviceKey = onCall(async (request) => {
+  const d = (request.data ?? {}) as Record<string, unknown>;
+  return runDeviceAuth((tx) =>
+    enrollDeviceKeyLogic(tx, {
+      callerUid: request.auth?.uid,
+      deviceId: str(d.deviceId),
+      publicKeySpkiB64: str(d.publicKey),
+      registrationNonce: str(d.registrationNonce),
+      signedAtEpochMs: Number(d.signedAtEpochMs),
+      signatureB64: str(d.signature),
+      nowEpochMs: Date.now(),
+    }),
+  );
+});
+
+export const claimRemoteCommand = onCall(async (request) => {
+  const d = (request.data ?? {}) as Record<string, unknown>;
+  return runDeviceAuth((tx) =>
+    claimCommandLogic(tx, {
+      callerUid: request.auth?.uid,
+      commandId: str(d.commandId),
+      deviceId: str(d.deviceId),
+      signedAtEpochMs: Number(d.signedAtEpochMs),
+      signatureB64: str(d.signature),
+      nowEpochMs: Date.now(),
+    }),
+  );
+});
+
+export const completeRemoteCommand = onCall(async (request) => {
+  const d = (request.data ?? {}) as Record<string, unknown>;
+  return runDeviceAuth((tx) =>
+    completeCommandLogic(tx, {
+      callerUid: request.auth?.uid,
+      commandId: str(d.commandId),
+      deviceId: str(d.deviceId),
+      status: str(d.status),
+      resultMessage: typeof d.resultMessage === "string" ? d.resultMessage : "",
+      signedAtEpochMs: Number(d.signedAtEpochMs),
+      signatureB64: str(d.signature),
+      nowEpochMs: Date.now(),
+    }),
+  );
+});
+
+export const revokeDeviceKey = onCall(async (request) => {
+  const d = (request.data ?? {}) as Record<string, unknown>;
+  return runDeviceAuth((tx) =>
+    revokeDeviceKeyLogic(tx, {
+      callerUid: request.auth?.uid,
+      deviceId: str(d.deviceId),
+      nowEpochMs: Date.now(),
+    }),
+  );
+});
 
 export const issueRemoteCommand = onCall(async (request) => {
   const callerUid = request.auth?.uid;
@@ -21,94 +123,77 @@ export const issueRemoteCommand = onCall(async (request) => {
     ttlMs?: number;
   };
 
-  if (!deviceId || !commandType) {
-    throw new HttpsError("invalid-argument", "deviceId and commandType are required.");
+  if (!callerUid) {
+    throw new HttpsError("unauthenticated", "Sign in before issuing a remote command.");
+  }
+  if (typeof deviceId !== "string" || !deviceId.trim() ||
+      typeof commandType !== "string" || !commandType ||
+      typeof nonce !== "string" || nonce.trim().length < 16) {
+    throw new HttpsError("invalid-argument", "deviceId, commandType and a fresh nonce are required.");
+  }
+  if (ttlMs !== undefined && (!Number.isFinite(ttlMs) || ttlMs < 30_000 || ttlMs > 900_000)) {
+    throw new HttpsError("invalid-argument", "ttlMs must be between 30 seconds and 15 minutes.");
   }
 
-  const effectiveNonce = nonce && nonce.length >= 16 ? nonce : randomUUID().replace(/-/g, "");
   const now = Date.now();
-  const safeTtlMs = Math.min(Math.max(ttlMs ?? 300_000, 30_000), 900_000);
+  const safeTtlMs = ttlMs ?? 300_000;
   const expiresAtEpochMs = now + safeTtlMs;
-
-  const deviceSnap = await db.collection("devices").doc(deviceId).get();
-  const deviceData = deviceSnap.data();
-  const nonceSnap = await db.collection("commandNonces").doc(effectiveNonce).get();
-
-  const validation = validateCommandRequest({
-    callerUid,
-    deviceOwnerUid: deviceData?.ownerUid as string | undefined,
-    commandType,
-    nonce: effectiveNonce,
-    issuedAtEpochMs: now,
-    expiresAtEpochMs,
-    nowEpochMs: now,
-    nonceAlreadyUsed: nonceSnap.exists,
-  });
-
-  if (!validation.valid) {
-    throw new HttpsError("permission-denied", `Command rejected: ${validation.reason}`);
-  }
-
+  const deviceRef = db.collection("devices").doc(deviceId);
+  const nonceRef = db.collection("commandNonces").doc(nonce);
   const commandRef = db.collection("commands").doc();
-  const batch = db.batch();
+  const auditRef = db.collection("auditLogs").doc();
 
-  batch.set(db.collection("commandNonces").doc(effectiveNonce), {
-    ownerUid: callerUid,
-    deviceId,
-    commandId: commandRef.id,
-    issuedAtEpochMs: now,
-  });
+  // The ownership check and nonce reservation are in the same transaction.
+  // Concurrent calls using the same nonce cannot both create a command.
+  await db.runTransaction(async (transaction) => {
+    const [deviceSnap, nonceSnap] = await Promise.all([
+      transaction.get(deviceRef),
+      transaction.get(nonceRef),
+    ]);
 
-  batch.set(commandRef, {
-    commandId: commandRef.id,
-    ownerUid: callerUid,
-    deviceId,
-    commandType,
-    status: "PENDING",
-    nonce: effectiveNonce,
-    issuedAtEpochMs: now,
-    expiresAtEpochMs,
-  });
+    const validation = validateCommandRequest({
+      callerUid,
+      deviceOwnerUid: deviceSnap.data()?.ownerUid as string | undefined,
+      commandType,
+      nonce,
+      issuedAtEpochMs: now,
+      expiresAtEpochMs,
+      nowEpochMs: now,
+      nonceAlreadyUsed: nonceSnap.exists,
+    });
 
-  batch.set(db.collection("auditLogs").doc(), {
-    ownerUid: callerUid,
-    deviceId,
-    action: `COMMAND_ISSUED:${commandType}`,
-    commandId: commandRef.id,
-    timestampEpochMs: now,
-  });
-
-  await batch.commit();
-
-  const fcmToken = deviceData?.fcmToken as string | undefined;
-  if (fcmToken) {
-    try {
-      await sendHighPriorityCommandPush({
-        fcmToken,
-        commandId: commandRef.id,
-        deviceId,
-        commandType,
-        nonce: effectiveNonce,
-        issuedAtEpochMs: now,
-        expiresAtEpochMs,
-      });
-      await commandRef.update({ status: "DELIVERED", deliveredAtEpochMs: Date.now() });
-    } catch (err) {
-      await db.collection("auditLogs").doc().set({
-        ownerUid: callerUid,
-        deviceId,
-        action: "FCM_DISPATCH_DEFERRED",
-        detail: String(err),
-        timestampEpochMs: Date.now(),
-      });
+    if (!validation.valid) {
+      throw new HttpsError("permission-denied", `Command rejected: ${validation.reason}`);
     }
-  }
 
-  return {
-    commandId: commandRef.id,
-    nonce: effectiveNonce,
-    status: fcmToken ? "DELIVERED" : "PENDING",
-  };
+    transaction.create(nonceRef, {
+      ownerUid: callerUid,
+      deviceId,
+      commandId: commandRef.id,
+      issuedAtEpochMs: now,
+    });
+    transaction.create(commandRef, {
+      commandId: commandRef.id,
+      ownerUid: callerUid,
+      deviceId,
+      commandType,
+      status: "PENDING",
+      nonce,
+      issuedAtEpochMs: now,
+      expiresAtEpochMs,
+    });
+    transaction.create(auditRef, {
+      ownerUid: callerUid,
+      deviceId,
+      action: `COMMAND_ISSUED:${commandType}`,
+      commandId: commandRef.id,
+      timestampEpochMs: now,
+    });
+  });
+
+  // The onDocumentCreated trigger is the single FCM dispatch path.
+  // Do not send here as well: doing so races the trigger and duplicates pushes.
+  return { commandId: commandRef.id, nonce, status: "PENDING" as const };
 });
 
 export const onCommandDocumentCreated = onDocumentCreated("commands/{commandId}", async (event) => {
@@ -130,7 +215,17 @@ export const onCommandDocumentCreated = onDocumentCreated("commands/{commandId}"
         issuedAtEpochMs: Number(data.issuedAtEpochMs),
         expiresAtEpochMs: Number(data.expiresAtEpochMs),
       });
-      await event.data?.ref.update({ status: "DELIVERED", deliveredAtEpochMs: Date.now() });
+      // A device can acknowledge the command while FCM is in flight.
+      // Never let the dispatch trigger overwrite ACKNOWLEDGED or a terminal result.
+      await db.runTransaction(async (transaction) => {
+        const current = await transaction.get(event.data!.ref);
+        if (current.data()?.status === "PENDING") {
+          transaction.update(event.data!.ref, {
+            status: "DELIVERED",
+            deliveredAtEpochMs: Date.now(),
+          });
+        }
+      });
     } catch (err) {
       await db.collection("auditLogs").doc().set({
         ownerUid: data.ownerUid,

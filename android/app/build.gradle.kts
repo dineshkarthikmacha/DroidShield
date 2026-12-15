@@ -14,16 +14,36 @@ android {
 
     defaultConfig {
         applicationId = "com.droidshield.app"
-        minSdk = 23
+        minSdk = 33 // project requirement: Android 13 and newer
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    // Release signing is configured only when the owner supplies a keystore through Gradle
+    // properties or environment variables. No credentials are stored in the repository.
+    val releaseKeystorePath = (findProperty("DROIDSHIELD_KEYSTORE_PATH") as String?)
+        ?: System.getenv("DROIDSHIELD_KEYSTORE_PATH")
+    val hasReleaseSigning = releaseKeystorePath != null && file(releaseKeystorePath).exists()
+    if (hasReleaseSigning) {
+        signingConfigs {
+            create("release") {
+                storeFile = file(releaseKeystorePath!!)
+                storePassword = (findProperty("DROIDSHIELD_KEYSTORE_PASSWORD") as String?)
+                    ?: System.getenv("DROIDSHIELD_KEYSTORE_PASSWORD")
+                keyAlias = (findProperty("DROIDSHIELD_KEY_ALIAS") as String?)
+                    ?: System.getenv("DROIDSHIELD_KEY_ALIAS")
+                keyPassword = (findProperty("DROIDSHIELD_KEY_PASSWORD") as String?)
+                    ?: System.getenv("DROIDSHIELD_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (hasReleaseSigning) signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

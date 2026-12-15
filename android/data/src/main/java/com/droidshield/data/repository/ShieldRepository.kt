@@ -30,12 +30,19 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.util.UUID
 
+private const val COMPLETION_ATTEMPTS = 5
+private const val COMPLETION_RETRY_BASE_MS = 2_000L
+private const val CLAIM_ATTEMPTS = 5
+private const val CLAIM_RETRY_BASE_MS = 3_000L
+
 class ShieldRepository(private val context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val localStore = LocalShieldStore(context)
     private val firebaseClient = FirebaseShieldClient(context)
     private var commandListener: ListenerRegistration? = null
+    @Volatile
+    private var commandListenerCallback: ((RemoteCommand) -> Unit)? = null
 
     val deviceId: String = localStore.getOrCreateDeviceId()
 
@@ -265,6 +272,9 @@ class ShieldRepository(private val context: Context) {
     }
 
     fun signOutOwner() {
+        deviceKeyEnrolled = false
+        claimedCommands.clear()
+        inFlightCommandIds.clear()
         commandListener?.remove()
         commandListener = null
         firebaseClient.signOut()
@@ -316,6 +326,7 @@ class ShieldRepository(private val context: Context) {
         )
         return firebaseClient.upsertDevice(deviceRecord, localStore.getRegistrationNonce()).also {
             if (it is CloudSyncResult.Success) {
+                ensureDeviceKeyEnrolled()
                 _cloudConnected.value = true
                 recordAudit("DEVICE_SYNCED", "Synced ${deviceRecord.deviceName}")
             }
@@ -326,23 +337,112 @@ class ShieldRepository(private val context: Context) {
         return replayGuard.validateAndConsume(command, expectedDeviceId = deviceId)
     }
 
+    /** Commands this process has claimed, kept so their completion can be signed with the right nonce. */
+    private val claimedCommands = java.util.concurrent.ConcurrentHashMap<String, RemoteCommand>()
+    private val inFlightCommandIds: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /**
+     * Reports the real outcome of a command. The result is signed with the device key and verified
+     * by the server; the dashboard only shows EXECUTED/FAILED/REJECTED after that verification.
+     * Transient failures are retried and every failure is written to the audit log.
+     */
     fun reportCommandOutcome(commandId: String, status: CommandStatus, message: String) {
         recordAudit("COMMAND_${status.name}", "$commandId: $message")
+        val command = claimedCommands[commandId]
+        if (command == null) {
+            recordAudit("COMMAND_RESULT_NOT_SENT", "$commandId: command was not claimed by this device session.")
+            return
+        }
         scope.launch {
-            firebaseClient.updateCommandStatus(commandId, status, message)
+            var lastError = ""
+            repeat(COMPLETION_ATTEMPTS) { attempt ->
+                when (val r = firebaseClient.completeCommand(command, status, message)) {
+                    is CloudSyncResult.Success -> {
+                        claimedCommands.remove(commandId)
+                        return@launch
+                    }
+                    is CloudSyncResult.Failure -> lastError = r.message
+                    CloudSyncResult.NotConfigured, CloudSyncResult.Unauthenticated -> {
+                        lastError = "Not signed in to Firebase."
+                    }
+                }
+                kotlinx.coroutines.delay(COMPLETION_RETRY_BASE_MS * (attempt + 1))
+            }
+            recordAudit("COMMAND_STATUS_SYNC_FAILED", "$commandId: $lastError")
         }
     }
 
+    /** Safe to call repeatedly: attaches the listener once the owner session is available. */
     fun startCommandStream(onValidCommand: (RemoteCommand) -> Unit) {
-        commandListener?.remove()
+        commandListenerCallback = onValidCommand
+        if (commandListener != null) return
         commandListener = firebaseClient.observePendingCommands(deviceId) { command ->
-            when (val check = validateRemoteCommand(command)) {
-                is ReplayCheckResult.Accepted -> onValidCommand(command)
-                is ReplayCheckResult.Rejected -> {
-                    reportCommandOutcome(command.commandId, CommandStatus.REJECTED, check.reason)
+            if (!inFlightCommandIds.add(command.commandId)) return@observePendingCommands
+            scope.launch { processIncomingCommand(command) }
+        }
+    }
+
+    fun stopCommandStream() {
+        commandListener?.remove()
+        commandListener = null
+    }
+
+    private suspend fun processIncomingCommand(command: RemoteCommand) {
+        try {
+            // The device key must be enrolled before it can claim anything.
+            ensureDeviceKeyEnrolled()
+            var attempt = 0
+            while (true) {
+                when (val claim = firebaseClient.claimCommand(command)) {
+                    is CloudSyncResult.Success -> {
+                        when (claim.value) {
+                            FirebaseShieldClient.ClaimOutcome.CLAIMED -> {
+                                claimedCommands[command.commandId] = command
+                                when (val check = validateRemoteCommand(command)) {
+                                    is ReplayCheckResult.Accepted -> commandListenerCallback?.invoke(command)
+                                    is ReplayCheckResult.Rejected ->
+                                        reportCommandOutcome(command.commandId, CommandStatus.REJECTED, check.reason)
+                                }
+                            }
+                            FirebaseShieldClient.ClaimOutcome.EXPIRED ->
+                                recordAudit("COMMAND_EXPIRED", "${command.commandId}: expired before claim")
+                            FirebaseShieldClient.ClaimOutcome.ALREADY_CLAIMED -> Unit // duplicate delivery, not an attack
+                        }
+                        return
+                    }
+                    is CloudSyncResult.Failure -> {
+                        attempt++
+                        if (attempt >= CLAIM_ATTEMPTS) {
+                            recordAudit("COMMAND_CLAIM_FAILED", "${command.commandId}: ${claim.message}")
+                            return
+                        }
+                        kotlinx.coroutines.delay(CLAIM_RETRY_BASE_MS * attempt)
+                    }
+                    CloudSyncResult.NotConfigured, CloudSyncResult.Unauthenticated -> return
                 }
             }
+        } finally {
+            // Allow a later snapshot to retry only if the command was never claimed.
+            if (!claimedCommands.containsKey(command.commandId)) inFlightCommandIds.remove(command.commandId)
         }
+    }
+
+    @Volatile
+    private var deviceKeyEnrolled = false
+
+    /** Idempotent. Enrollment requires the device record (created by registerAndSyncDevice) to exist. */
+    suspend fun ensureDeviceKeyEnrolled(): CloudSyncResult<Unit> {
+        if (deviceKeyEnrolled) return CloudSyncResult.Success(Unit)
+        val result = firebaseClient.enrollDeviceKey(deviceId, localStore.getRegistrationNonce())
+        when (result) {
+            is CloudSyncResult.Success -> {
+                deviceKeyEnrolled = true
+                recordAudit("DEVICE_KEY_ENROLLED", "Device-bound signing key is enrolled.")
+            }
+            is CloudSyncResult.Failure -> recordAudit("DEVICE_KEY_ENROLL_FAILED", result.message)
+            else -> Unit
+        }
+        return result
     }
 }
 

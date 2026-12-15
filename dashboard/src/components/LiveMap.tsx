@@ -15,13 +15,21 @@ export function LiveMap({ latest, history }: LiveMapProps) {
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
-    const initialCenter: [number, number] = latest
+    const hasInitialFix = Boolean(
+      latest &&
+      Number.isFinite(latest.latitude) &&
+      Number.isFinite(latest.longitude) &&
+      latest.latitude >= -90 && latest.latitude <= 90 &&
+      latest.longitude >= -180 && latest.longitude <= 180 &&
+      !(latest.latitude === 0 && latest.longitude === 0),
+    );
+    const initialCenter: [number, number] = hasInitialFix && latest
       ? [latest.latitude, latest.longitude]
-      : [17.385044, 78.486671];
+      : [20.5937, 78.9629];
 
     const map = L.map(containerRef.current, {
       center: initialCenter,
-      zoom: 14,
+      zoom: hasInitialFix ? 14 : 5,
       zoomControl: true,
     });
 
@@ -70,7 +78,16 @@ export function LiveMap({ latest, history }: LiveMapProps) {
       });
     }
 
-    if (latest) {
+    const hasValidFix = Boolean(
+      latest &&
+      Number.isFinite(latest.latitude) &&
+      Number.isFinite(latest.longitude) &&
+      latest.latitude >= -90 && latest.latitude <= 90 &&
+      latest.longitude >= -180 && latest.longitude <= 180 &&
+      !(latest.latitude === 0 && latest.longitude === 0),
+    );
+
+    if (latest && hasValidFix) {
       L.circle([latest.latitude, latest.longitude], {
         radius: Math.max(latest.accuracyMeters, 15),
         color: "#10b981",
@@ -95,10 +112,32 @@ export function LiveMap({ latest, history }: LiveMapProps) {
     }
   }, [latest, history]);
 
+  const ageMs = latest ? Math.max(0, Date.now() - latest.recordedAtEpochMs) : Number.POSITIVE_INFINITY;
+  const freshness = ageMs <= 5 * 60_000 ? "CURRENT" : ageMs <= 30 * 60_000 ? "STALE" : "OLD";
+
   return (
-    <div
-      ref={containerRef}
-      className="h-[420px] w-full rounded-xl border border-slate-800 bg-slate-950"
-    />
+    <div className="relative">
+      <div
+        ref={containerRef}
+        className="h-[420px] w-full rounded-xl border border-slate-800 bg-slate-950"
+      />
+      {!latest && (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+          <div className="rounded-lg border border-amber-500/40 bg-slate-950/95 px-4 py-3 text-center shadow-xl">
+            <p className="text-sm font-semibold text-amber-300">No device coordinates received</p>
+            <p className="mt-1 text-xs text-slate-400">Map is showing a neutral India overview, not the device location.</p>
+          </div>
+        </div>
+      )}
+      {latest && (
+        <div className="absolute left-3 top-3 z-[500] rounded-md border border-slate-700 bg-slate-950/95 px-3 py-2 text-[11px] shadow-lg">
+          <p className={freshness === "CURRENT" ? "font-semibold text-emerald-300" : "font-semibold text-amber-300"}>
+            {freshness} LOCATION
+          </p>
+          <p className="mt-1 text-slate-300">Recorded {new Date(latest.recordedAtEpochMs).toLocaleString()}</p>
+          <p className="text-slate-400">Accuracy ±{Math.round(latest.accuracyMeters)} m</p>
+        </div>
+      )}
+    </div>
   );
 }

@@ -17,10 +17,10 @@ import {
   onSnapshot,
   doc,
   setDoc,
-  writeBatch,
   getDocs,
 } from "firebase/firestore";
 import { getStorage, ref, getDownloadURL } from "firebase/storage";
+import { getFunctions, httpsCallable } from "firebase/functions";
 import { buildRemoteCommandPayload } from "./commandSecurity";
 import type {
   AuditLogEntry,
@@ -43,11 +43,27 @@ const firebaseConfig = {
 };
 
 export const isFirebaseWebConfigured = Boolean(
-  firebaseConfig.apiKey && firebaseConfig.projectId && firebaseConfig.appId,
+  firebaseConfig.apiKey &&
+  firebaseConfig.authDomain &&
+  firebaseConfig.projectId &&
+  firebaseConfig.storageBucket &&
+  firebaseConfig.messagingSenderId &&
+  firebaseConfig.appId,
 );
 
+const existingDefaultApp = getApps().find((candidate) => candidate.name === "[DEFAULT]") ?? null;
+if (
+  existingDefaultApp &&
+  isFirebaseWebConfigured &&
+  existingDefaultApp.options.projectId !== firebaseConfig.projectId
+) {
+  throw new Error(
+    `Firebase project mismatch: existing app targets ${existingDefaultApp.options.projectId}, but dashboard config targets ${firebaseConfig.projectId}.`,
+  );
+}
+
 const app = isFirebaseWebConfigured
-  ? getApps()[0] ?? initializeApp(firebaseConfig)
+  ? existingDefaultApp ?? initializeApp(firebaseConfig)
   : null;
 
 export const auth = app ? getAuth(app) : null;
@@ -196,33 +212,32 @@ export async function dispatchReplayProtectedCommand(params: {
   deviceId: string;
   commandType: CommandType;
 }): Promise<RemoteCommandRecord> {
-  if (!db) throw new Error("Firebase Firestore is not configured.");
+  if (!app || !auth) throw new Error("Firebase Authentication is not configured.");
+  const currentUser = auth.currentUser;
+  if (!currentUser) throw new Error("Sign in before issuing a remote command.");
+  if (currentUser.uid !== params.ownerUid) {
+    throw new Error("The signed-in owner does not match the selected dashboard owner.");
+  }
+
+  // All command creation, device ownership validation and nonce reservation
+  // are performed by the authenticated callable in a single server transaction.
+  const issue = httpsCallable<
+    { deviceId: string; commandType: CommandType; nonce: string; ttlMs: number },
+    { commandId: string; nonce: string; status: "PENDING" }
+  >(getFunctions(app), "issueRemoteCommand");
   const payload = buildRemoteCommandPayload(params);
-  const commandRef = doc(collection(db, "commands"));
-  const nonceRef = doc(db, "commandNonces", payload.nonce);
-  const auditRef = doc(collection(db, "auditLogs"));
-
-  const batch = writeBatch(db);
-  batch.set(nonceRef, {
-    ownerUid: params.ownerUid,
+  const result = await issue({
     deviceId: params.deviceId,
-    commandId: commandRef.id,
-    issuedAtEpochMs: payload.issuedAtEpochMs,
+    commandType: params.commandType,
+    nonce: payload.nonce,
+    ttlMs: payload.expiresAtEpochMs - payload.issuedAtEpochMs,
   });
-  batch.set(commandRef, {
+
+  return {
     ...payload,
-    commandId: commandRef.id,
-  });
-  batch.set(auditRef, {
-    ownerUid: params.ownerUid,
-    deviceId: params.deviceId,
-    action: `COMMAND_ISSUED:${params.commandType}`,
-    detail: `Issued from SOC dashboard with nonce ${payload.nonce.slice(0, 8)}...`,
-    timestampEpochMs: payload.issuedAtEpochMs,
-  });
-  await batch.commit();
-
-  return { ...payload, commandId: commandRef.id };
+    commandId: result.data.commandId,
+    status: result.data.status,
+  };
 }
 
 export async function updateOwnerPreferences(profile: OwnerProfile) {

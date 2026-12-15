@@ -55,6 +55,7 @@ enum class CommandType {
 enum class CommandStatus {
     PENDING,
     DELIVERED,
+    ACKNOWLEDGED,
     EXECUTED,
     REJECTED,
     FAILED,

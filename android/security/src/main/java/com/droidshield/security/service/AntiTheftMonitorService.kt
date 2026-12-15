@@ -18,6 +18,7 @@ import com.droidshield.core.models.CommandType
 import com.droidshield.core.models.IncidentType
 import com.droidshield.core.models.Severity
 import com.droidshield.data.repository.ShieldRepositoryProvider
+import com.droidshield.location.LocationCaptureResult
 import com.droidshield.location.LocationCollector
 import com.droidshield.notifications.AlertNotifier
 import com.droidshield.security.admin.DroidShieldDeviceAdminReceiver
@@ -69,6 +70,7 @@ class AntiTheftMonitorService : Service(), SensorEventListener {
         when (intent?.action) {
             ACTION_START_MONITOR -> {
                 repo.updateSettings { it.copy(armed = true) }
+                startForegroundCompat()
                 updateNotification("DroidShield Armed", "Movement, unlock, and remote protection active.")
             }
             ACTION_STOP_MONITOR -> {
@@ -88,6 +90,10 @@ class AntiTheftMonitorService : Service(), SensorEventListener {
             ACTION_STOP_ALARM -> {
                 alarmPlayer.stopAlarm()
                 updateNotification("DroidShield Armed", "Alarm silenced by owner.")
+            }
+            ACTION_WAKE_COMMAND_STREAM -> {
+                // onCreate attaches the authenticated owner-scoped Firestore listener.
+                updateNotification("DroidShield Protection Active", "Checking pending owner commands.")
             }
             ACTION_EXECUTE_COMMAND -> {
                 val cmdId = intent.getStringExtra(EXTRA_COMMAND_ID) ?: ""
@@ -123,6 +129,7 @@ class AntiTheftMonitorService : Service(), SensorEventListener {
             }
             CommandType.MARK_STOLEN -> {
                 repo.updateSettings { it.copy(armed = true, stolenMode = true) }
+                startForegroundCompat()
                 repo.recordIncident(IncidentType.STOLEN_MODE, Severity.CRITICAL, "Device marked as stolen by owner.")
                 serviceScope.launch { locationCollector.captureCurrentLocation() }
                 repo.reportCommandOutcome(commandId, CommandStatus.EXECUTED, "Stolen mode activated.")
@@ -134,18 +141,31 @@ class AntiTheftMonitorService : Service(), SensorEventListener {
             }
             CommandType.SYNC_LOCATION -> {
                 serviceScope.launch {
-                    locationCollector.captureCurrentLocation()
-                    repo.reportCommandOutcome(commandId, CommandStatus.EXECUTED, "Location sync attempted.")
+                    when (val result = locationCollector.captureCurrentLocation()) {
+                        is LocationCaptureResult.Captured -> repo.reportCommandOutcome(
+                            commandId,
+                            CommandStatus.EXECUTED,
+                            "Location fix captured at ${result.sample.recordedAtEpochMs}; cloud synchronization queued.",
+                        )
+                        LocationCaptureResult.PermissionMissing -> repo.reportCommandOutcome(
+                            commandId, CommandStatus.FAILED, "Location permission is not granted.",
+                        )
+                        LocationCaptureResult.SystemLocationDisabled -> repo.reportCommandOutcome(
+                            commandId, CommandStatus.FAILED, "System location services are disabled.",
+                        )
+                        is LocationCaptureResult.Unavailable -> repo.reportCommandOutcome(
+                            commandId, CommandStatus.FAILED, result.reason,
+                        )
+                    }
                 }
             }
             CommandType.CAPTURE_EVIDENCE -> {
                 val started = AuthorizedEvidenceCaptureActivity.launchFromBackgroundIfPermitted(
                     context = this,
                     note = "Remote owner-requested authorized evidence capture",
+                    commandId = commandId,
                 )
-                if (started) {
-                    repo.reportCommandOutcome(commandId, CommandStatus.EXECUTED, "Authorized foreground capture launched.")
-                } else {
+                if (!started) {
                     repo.reportCommandOutcome(
                         commandId,
                         CommandStatus.FAILED,
@@ -163,7 +183,12 @@ class AntiTheftMonitorService : Service(), SensorEventListener {
             text = "Monitoring device security and remote recovery commands.",
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val hasLocation = ContextCompat.checkSelfPermission(
+            // Alarm / command execution needs only dataSync + mediaPlayback. The location type is
+            // added only while the owner has armed protection or stolen mode is on, because Android 14
+            // refuses to start a location-type service from the background without while-in-use access.
+            val settings = ShieldRepositoryProvider.get(this).settings.value
+            val wantsLocation = settings.armed || settings.stolenMode
+            val hasLocationPermission = ContextCompat.checkSelfPermission(
                 this,
                 Manifest.permission.ACCESS_FINE_LOCATION,
             ) == PackageManager.PERMISSION_GRANTED ||
@@ -172,12 +197,19 @@ class AntiTheftMonitorService : Service(), SensorEventListener {
                     Manifest.permission.ACCESS_COARSE_LOCATION,
                 ) == PackageManager.PERMISSION_GRANTED
 
-            var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or
+            val baseTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-            if (hasLocation) {
-                types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            val withLocation = baseTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            val id = AlertNotifier.FOREGROUND_SERVICE_NOTIFICATION_ID
+            if (wantsLocation && hasLocationPermission) {
+                try {
+                    startForeground(id, notification, withLocation)
+                } catch (_: SecurityException) {
+                    startForeground(id, notification, baseTypes)
+                }
+            } else {
+                startForeground(id, notification, baseTypes)
             }
-            startForeground(AlertNotifier.FOREGROUND_SERVICE_NOTIFICATION_ID, notification, types)
         } else {
             startForeground(AlertNotifier.FOREGROUND_SERVICE_NOTIFICATION_ID, notification)
         }
@@ -264,6 +296,7 @@ class AntiTheftMonitorService : Service(), SensorEventListener {
         const val ACTION_TRIGGER_ALARM = "com.droidshield.action.TRIGGER_ALARM"
         const val ACTION_STOP_ALARM = "com.droidshield.action.STOP_ALARM"
         const val ACTION_EXECUTE_COMMAND = "com.droidshield.action.SERVICE_EXECUTE_COMMAND"
+        const val ACTION_WAKE_COMMAND_STREAM = "com.droidshield.action.WAKE_COMMAND_STREAM"
         const val EXTRA_REASON = "extra_reason"
         const val EXTRA_COMMAND_ID = "extra_command_id"
         const val EXTRA_COMMAND_TYPE = "extra_command_type"
@@ -298,6 +331,13 @@ class AntiTheftMonitorService : Service(), SensorEventListener {
                 action = ACTION_STOP_ALARM
             }
             context.startService(intent)
+        }
+
+        fun wakeCommandStream(context: Context) {
+            val intent = Intent(context, AntiTheftMonitorService::class.java).apply {
+                action = ACTION_WAKE_COMMAND_STREAM
+            }
+            ContextCompat.startForegroundService(context, intent)
         }
 
         fun forwardRemoteCommand(context: Context, commandId: String, commandType: String) {

@@ -33,8 +33,6 @@ jobs:
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
       - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-root-directory: android
 
       # Optional. Add a repository secret GOOGLE_SERVICES_JSON (base64 of google-services.json) to get a
       # Firebase-enabled APK. The file is never committed and never printed.

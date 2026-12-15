@@ -1,0 +1,45 @@
+﻿name: Firestore Security Rules Tests
+
+on:
+  push:
+    branches:
+      - main
+      - 'phase1/**'
+    paths:
+      - 'backend/firebase/**'
+      - '.github/workflows/firestore-rules.yml'
+  pull_request:
+    paths:
+      - 'backend/firebase/**'
+      - '.github/workflows/firestore-rules.yml'
+
+jobs:
+  firestore-rules:
+    name: Run Firestore Emulator Rules Suite
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend/firebase
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Java (required for Firebase Emulator)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install Firebase Tools & Test Dependencies
+        run: |
+          npm install -g firebase-tools
+          if [ -f package-lock.json ]; then npm ci; else npm install; fi
+
+      - name: Run Firestore Rules Tests
+        run: firebase emulators:exec --only firestore "npm test"

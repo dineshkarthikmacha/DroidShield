@@ -302,7 +302,7 @@ class FirebaseShieldClient(private val context: Context) {
                     "signature" to signature,
                 ),
             ).await()
-            val outcome = (result.data as? Map<*, *>)?.get("outcome") as? String
+            val outcome = (result.getData() as? Map<*, *>)?.get("outcome") as? String
             CloudSyncResult.Success(
                 runCatching { ClaimOutcome.valueOf(outcome ?: "") }.getOrElse { error("Unexpected claim response.") },
             )

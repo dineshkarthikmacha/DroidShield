@@ -2,16 +2,26 @@ rules_version = '2';
 
 service firebase.storage {
   match /b/{bucket}/o {
+    function ownsDevice(ownerUid, deviceId) {
+      return firestore.exists(/databases/(default)/documents/devices/$(deviceId))
+        && firestore.get(/databases/(default)/documents/devices/$(deviceId)).data.ownerUid == ownerUid;
+    }
+
     match /evidence/{ownerUid}/{deviceId}/{fileName} {
-      allow read: if request.auth != null && request.auth.uid == ownerUid;
+      allow read: if request.auth != null
+        && request.auth.uid == ownerUid
+        && ownsDevice(ownerUid, deviceId);
       allow create, update: if request.auth != null
         && request.auth.uid == ownerUid
+        && ownsDevice(ownerUid, deviceId)
         && request.resource.size < 10 * 1024 * 1024
         && (
           request.resource.contentType.matches('image/.*')
           || request.resource.contentType == 'application/json'
         );
-      allow delete: if request.auth != null && request.auth.uid == ownerUid;
+      allow delete: if request.auth != null
+        && request.auth.uid == ownerUid
+        && ownsDevice(ownerUid, deviceId);
     }
 
     match /{allPaths=**} {

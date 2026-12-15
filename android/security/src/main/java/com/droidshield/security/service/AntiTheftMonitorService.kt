@@ -177,7 +177,17 @@ class AntiTheftMonitorService : Service(), SensorEventListener {
             if (hasLocation) {
                 types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
             }
-            startForeground(AlertNotifier.FOREGROUND_SERVICE_NOTIFICATION_ID, notification, types)
+            try {
+                startForeground(AlertNotifier.FOREGROUND_SERVICE_NOTIFICATION_ID, notification, types)
+            } catch (se: SecurityException) {
+                // Android 14 refuses the location type when started from the background without
+                // while-in-use access. Fall back so the alarm/command path still runs.
+                startForeground(
+                    AlertNotifier.FOREGROUND_SERVICE_NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+                )
+            }
         } else {
             startForeground(AlertNotifier.FOREGROUND_SERVICE_NOTIFICATION_ID, notification)
         }
@@ -196,13 +206,16 @@ class AntiTheftMonitorService : Service(), SensorEventListener {
 
     private fun startHeartbeatAndCommandListener() {
         val repo = ShieldRepositoryProvider.get(this)
-        repo.startCommandStream { command ->
+        val onCommand: (com.droidshield.core.models.RemoteCommand) -> Unit = { command ->
             executeRemoteCommand(command.commandId, command.commandType)
         }
+        repo.startCommandStream(onCommand)
 
         heartbeatJob?.cancel()
         heartbeatJob = serviceScope.launch {
             while (isActive) {
+                // Re-attach if the listener could not start earlier (e.g. auth not restored yet).
+                repo.startCommandStream(onCommand)
                 val snapshot = FuntouchCompatibilityInspector.inspect(this@AntiTheftMonitorService)
                 repo.registerAndSyncDevice(snapshot)
                 if (repo.settings.value.stolenMode || repo.settings.value.armed) {

@@ -5,7 +5,7 @@ import com.droidshield.core.models.CommandStatus
 import com.droidshield.core.models.CommandType
 import com.droidshield.core.models.RemoteCommand
 import com.droidshield.core.security.RemoteCommandContract
-import com.droidshield.core.security.ReplayCheckResult
+import com.droidshield.data.repository.ShieldRepository
 import com.droidshield.data.repository.ShieldRepositoryProvider
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
@@ -52,11 +52,10 @@ class DroidShieldMessagingService : FirebaseMessagingService() {
             expiresAtEpochMs = expiresAt,
         )
 
-        when (val result = repo.validateRemoteCommand(command)) {
-            is ReplayCheckResult.Rejected -> {
-                repo.reportCommandOutcome(commandId, CommandStatus.REJECTED, result.reason)
-            }
-            is ReplayCheckResult.Accepted -> {
+        when (val result = repo.claimCommand(command)) {
+            is ShieldRepository.ClaimResult.Duplicate -> Unit // already handled via the other delivery path
+            is ShieldRepository.ClaimResult.Rejected -> Unit // already reported to Firestore by claimCommand
+            is ShieldRepository.ClaimResult.Execute -> {
                 val intent = Intent(RemoteCommandContract.ACTION_EXECUTE_REMOTE_COMMAND).apply {
                     setPackage(packageName)
                     putExtra(RemoteCommandContract.EXTRA_COMMAND_ID, commandId)

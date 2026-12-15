@@ -36,6 +36,13 @@ class ShieldRepository(private val context: Context) {
     private val localStore = LocalShieldStore(context)
     private val firebaseClient = FirebaseShieldClient(context)
     private var commandListener: ListenerRegistration? = null
+    private var commandListenerCallback: ((RemoteCommand) -> Unit)? = null
+
+    /**
+     * Command IDs already claimed by this process. FCM and the Firestore listener both deliver
+     * the same command; whichever arrives first executes it and the other must be a silent no-op.
+     */
+    private val claimedCommandIds: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     val deviceId: String = localStore.getOrCreateDeviceId()
 
@@ -265,6 +272,7 @@ class ShieldRepository(private val context: Context) {
     }
 
     fun signOutOwner() {
+        stopCommandStream()
         commandListener?.remove()
         commandListener = null
         firebaseClient.signOut()
@@ -326,23 +334,53 @@ class ShieldRepository(private val context: Context) {
         return replayGuard.validateAndConsume(command, expectedDeviceId = deviceId)
     }
 
-    fun reportCommandOutcome(commandId: String, status: CommandStatus, message: String) {
-        recordAudit("COMMAND_${status.name}", "$commandId: $message")
-        scope.launch {
-            firebaseClient.updateCommandStatus(commandId, status, message)
+    /** Outcome of trying to claim an incoming command for execution. */
+    sealed class ClaimResult {
+        data object Execute : ClaimResult()
+        data object Duplicate : ClaimResult()
+        data class Rejected(val reason: String) : ClaimResult()
+    }
+
+    /**
+     * Single entry point for every delivery path (FCM push and Firestore listener).
+     * - The same commandId arriving twice is a [ClaimResult.Duplicate] and is ignored, never rejected.
+     * - A rejection is reported to Firestore with the real reason.
+     */
+    fun claimCommand(command: RemoteCommand): ClaimResult {
+        if (!claimedCommandIds.add(command.commandId)) return ClaimResult.Duplicate
+        return when (val check = validateRemoteCommand(command)) {
+            is ReplayCheckResult.Accepted -> ClaimResult.Execute
+            is ReplayCheckResult.Rejected -> {
+                reportCommandOutcome(command.commandId, CommandStatus.REJECTED, check.reason)
+                ClaimResult.Rejected(check.reason)
+            }
         }
     }
 
-    fun startCommandStream(onValidCommand: (RemoteCommand) -> Unit) {
-        commandListener?.remove()
-        commandListener = firebaseClient.observePendingCommands(deviceId) { command ->
-            when (val check = validateRemoteCommand(command)) {
-                is ReplayCheckResult.Accepted -> onValidCommand(command)
-                is ReplayCheckResult.Rejected -> {
-                    reportCommandOutcome(command.commandId, CommandStatus.REJECTED, check.reason)
-                }
+    fun reportCommandOutcome(commandId: String, status: CommandStatus, message: String) {
+        recordAudit("COMMAND_${status.name}", "$commandId: $message")
+        scope.launch {
+            val result = firebaseClient.updateCommandStatus(commandId, status, message)
+            if (result is CloudSyncResult.Failure) {
+                recordAudit("COMMAND_STATUS_SYNC_FAILED", "$commandId: ${result.message}")
             }
         }
+    }
+
+    /** Safe to call repeatedly (e.g. every heartbeat): attaches the listener once auth is available. */
+    fun startCommandStream(onValidCommand: (RemoteCommand) -> Unit) {
+        commandListenerCallback = onValidCommand
+        if (commandListener != null) return
+        commandListener = firebaseClient.observePendingCommands(deviceId) { command ->
+            if (claimCommand(command) is ClaimResult.Execute) {
+                commandListenerCallback?.invoke(command)
+            }
+        }
+    }
+
+    fun stopCommandStream() {
+        commandListener?.remove()
+        commandListener = null
     }
 }
 

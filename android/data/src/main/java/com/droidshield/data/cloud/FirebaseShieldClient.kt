@@ -281,7 +281,10 @@ class FirebaseShieldClient(private val context: Context) {
             .collection("commands")
             .whereEqualTo("deviceId", deviceId)
             .whereIn("status", listOf("PENDING", "DELIVERED"))
-            .addSnapshotListener { snapshots, _ ->
+            .addSnapshotListener { snapshots, error ->
+                if (error != null) {
+                    android.util.Log.w("DroidShieldCmd", "Command listener error: ${error.code} ${error.message}")
+                }
                 snapshots?.documents?.forEach { doc ->
                     val typeName = doc.getString("commandType") ?: return@forEach
                     val type = runCatching { CommandType.valueOf(typeName) }.getOrNull() ?: return@forEach

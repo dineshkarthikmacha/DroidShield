@@ -1,0 +1,22 @@
+{
+  "name": "droidshield-firestore-rules-tests",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Firestore security rules tests, run against the Firebase emulator",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination=results.xml firestore.rules.test.ts",
+    "test:emulator": "firebase emulators:exec --only firestore --project demo-droidshield --config ../firebase.json \"npm test\""
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^4.0.1",
+    "@types/node": "^22.13.10",
+    "firebase": "^11.4.0",
+    "firebase-tools": "^14.0.0",
+    "typescript": "^5.8.2"
+  }
+}

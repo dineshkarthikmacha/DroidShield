@@ -17,6 +17,23 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/devices/$(deviceId)).data.ownerUid == request.auth.uid;
     }
 
+    // True when none of the listed fields differ between the stored and incoming document.
+    function unchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Evidence files live at evidence/{ownerUid}/{deviceId}/{fileName} (see storage.rules and
+    // FirebaseShieldClient.uploadEvidence). Compare path segments instead of using a regex so a
+    // deviceId containing regex metacharacters can never widen the match.
+    function isOwnEvidencePath(path, deviceId) {
+      let parts = path.split('/');
+      return parts.size() == 4
+        && parts[0] == 'evidence'
+        && parts[1] == request.auth.uid
+        && parts[2] == deviceId
+        && parts[3].size() > 0;
+    }
+
     // Owner user profiles & notification preferences
     match /owners/{ownerUid} {
       // Reads have no request.resource; keep them separate from write validation.
@@ -40,7 +57,8 @@ service cloud.firestore {
       allow update: if isSignedIn()
         && resource.data.ownerUid == request.auth.uid
         && request.resource.data.ownerUid == resource.data.ownerUid
-        && request.resource.data.deviceId == deviceId;
+        && request.resource.data.deviceId == deviceId
+        && unchanged(['ownerUid', 'deviceId']);
       allow delete: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
 
       // Location history subcollection for a device
@@ -69,7 +87,8 @@ service cloud.firestore {
       allow update: if isSignedIn()
         && resource.data.ownerUid == request.auth.uid
         && request.resource.data.ownerUid == resource.data.ownerUid
-        && request.resource.data.deviceId == resource.data.deviceId;
+        && request.resource.data.deviceId == resource.data.deviceId
+        && unchanged(['ownerUid', 'deviceId', 'incidentId', 'occurredAtEpochMs']);
       allow delete: if false;
     }
 
@@ -92,14 +111,24 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
-    // Evidence metadata records (files stored in Firebase Storage under ownerUid/deviceId)
+    // Evidence metadata records (files stored in Firebase Storage under evidence/{ownerUid}/{deviceId}/).
+    // Ownership, device binding and the storage path are fixed at creation. Android's idempotent
+    // set() retry is an update with identical immutable fields, so updates stay allowed but cannot
+    // re-point a record. Evidence is never deleted by clients.
     match /evidence/{evidenceId} {
       allow read: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
       allow create: if isSignedIn()
         && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.evidenceId == evidenceId
+        && request.resource.data.deviceId is string
         && isValidDeviceOwnership(request.resource.data.deviceId)
-        && request.resource.data.storagePath is string;
-      allow update, delete: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+        && request.resource.data.storagePath is string
+        && isOwnEvidencePath(request.resource.data.storagePath, request.resource.data.deviceId);
+      allow update: if isSignedIn()
+        && resource.data.ownerUid == request.auth.uid
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && unchanged(['ownerUid', 'deviceId', 'evidenceId', 'storagePath', 'capturedAtEpochMs']);
+      allow delete: if false;
     }
 
     // Immutable security audit logs
@@ -107,6 +136,7 @@ service cloud.firestore {
       allow read: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
       allow create: if isSignedIn()
         && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.keys().hasOnly(['ownerUid', 'deviceId', 'action', 'detail', 'timestampEpochMs'])
         && request.resource.data.action is string
         && request.resource.data.timestampEpochMs is int;
       allow update, delete: if false;

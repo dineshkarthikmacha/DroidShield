@@ -75,6 +75,7 @@ export interface RemoteCommandRecord {
   acknowledgedAtEpochMs?: number;
   executedAtEpochMs?: number;
   resultMessage?: string;
+  resultVerified?: boolean;
 }
 
 export interface EvidenceRecord {

@@ -75,35 +75,21 @@ service cloud.firestore {
 
     // Remote commands with replay protection (unique nonce document + TTL window)
     match /commands/{commandId} {
+      // Commands are created by the issueRemoteCommand callable and advanced only by the
+      // claimRemoteCommand / completeRemoteCommand callables (device-signed). Clients can only read.
       allow read: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
-      allow create: if isSignedIn()
-        && request.resource.data.ownerUid == request.auth.uid
-        && isValidDeviceOwnership(request.resource.data.deviceId)
-        && request.resource.data.commandType in [
-          'ALARM_START', 'ALARM_STOP', 'LOCK_DEVICE', 'MARK_STOLEN', 'CLEAR_STOLEN', 'SYNC_LOCATION', 'CAPTURE_EVIDENCE'
-        ]
-        && request.resource.data.status == 'PENDING'
-        && request.resource.data.nonce is string
-        && request.resource.data.nonce.size() >= 16
-        && request.resource.data.expiresAtEpochMs > request.resource.data.issuedAtEpochMs
-        && !exists(/databases/$(database)/documents/commandNonces/$(request.resource.data.nonce));
-      allow update: if isSignedIn()
-        && resource.data.ownerUid == request.auth.uid
-        && request.resource.data.ownerUid == resource.data.ownerUid
-        && request.resource.data.nonce == resource.data.nonce
-        && request.resource.data.commandType == resource.data.commandType
-        && resource.data.status in ['PENDING', 'DELIVERED', 'ACKNOWLEDGED']
-        && request.resource.data.status in ['DELIVERED', 'ACKNOWLEDGED', 'EXECUTED', 'REJECTED', 'FAILED'];
-      allow delete: if false;
+      allow create, update, delete: if false;
     }
 
-    // Nonce ledger prevents replay of identical command nonces
+    // Nonce ledger is written only by the issueRemoteCommand callable.
     match /commandNonces/{nonce} {
       allow read: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
-      allow create: if isSignedIn()
-        && request.resource.data.ownerUid == request.auth.uid
-        && nonce.size() >= 16;
-      allow update, delete: if false;
+      allow create, update, delete: if false;
+    }
+
+    // Enrolled device public keys (ECDSA P-256). Server-only; never readable or writable by clients.
+    match /deviceKeys/{deviceId} {
+      allow read, write: if false;
     }
 
     // Evidence metadata records (files stored in Firebase Storage under ownerUid/deviceId)

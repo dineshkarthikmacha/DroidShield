@@ -12,6 +12,9 @@ import com.droidshield.core.models.RemoteCommand
 import com.droidshield.core.models.SecurityIncident
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
+import com.droidshield.core.security.CommandSigning
+import com.droidshield.data.security.DeviceKeyManager
+import com.google.firebase.functions.FirebaseFunctions
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Query
@@ -250,79 +253,93 @@ class FirebaseShieldClient(private val context: Context) {
         }.getOrElse { CloudSyncResult.Failure(it.message ?: "Audit log upload failed.") }
     }
 
-    suspend fun acknowledgeCommand(command: RemoteCommand): CloudSyncResult<Boolean> {
+    // ---------------------------------------------------------------- device-bound authorization
+
+    enum class ClaimOutcome { CLAIMED, ALREADY_CLAIMED, EXPIRED }
+
+    private val keyManager by lazy { DeviceKeyManager() }
+
+    private fun functions() = FirebaseFunctions.getInstance()
+
+    /**
+     * Registers this device's public key (with proof of possession). Idempotent: re-enrolling
+     * the same key is a no-op; a different key is refused until the owner revokes the old one.
+     */
+    suspend fun enrollDeviceKey(deviceId: String, registrationNonce: String): CloudSyncResult<Unit> {
         if (!isFirebaseConfigured()) return CloudSyncResult.NotConfigured
         val uid = currentUserUid() ?: return CloudSyncResult.Unauthenticated
         return runCatching {
-            val db = FirebaseFirestore.getInstance()
-            val commandRef = db.collection("commands").document(command.commandId)
-            val now = System.currentTimeMillis()
-            val claimed = db.runTransaction { transaction ->
-                val snapshot = transaction.get(commandRef)
-                val data = snapshot.data
-                if (!snapshot.exists() ||
-                    data?.get("ownerUid") != uid ||
-                    data["deviceId"] != command.deviceId ||
-                    data["nonce"] != command.nonce ||
-                    data["status"] !in listOf("PENDING", "DELIVERED")
-                ) {
-                    false
-                } else {
-                    val expiresAt = (data["expiresAtEpochMs"] as? Number)?.toLong() ?: 0L
-                    if (expiresAt <= now) {
-                        transaction.update(
-                            commandRef,
-                            mapOf(
-                                "status" to "FAILED",
-                                "resultMessage" to "Command expired before device acknowledgement.",
-                                "failedAtEpochMs" to now,
-                            ),
-                        )
-                        false
-                    } else {
-                        transaction.update(
-                            commandRef,
-                            mapOf(
-                                "status" to "ACKNOWLEDGED",
-                                "acknowledgedAtEpochMs" to now,
-                            ),
-                        )
-                        true
-                    }
-                }
-            }.await()
-            CloudSyncResult.Success(claimed)
-        }.getOrElse { CloudSyncResult.Failure(it.message ?: "Unable to acknowledge remote command.") }
+            val signedAt = System.currentTimeMillis()
+            val publicKey = keyManager.publicKeySpkiBase64()
+            val signature = keyManager.sign(CommandSigning.enrollMessage(deviceId, uid, registrationNonce, signedAt))
+            functions().getHttpsCallable("enrollDeviceKey").call(
+                mapOf(
+                    "deviceId" to deviceId,
+                    "publicKey" to publicKey,
+                    "registrationNonce" to registrationNonce,
+                    "signedAtEpochMs" to signedAt,
+                    "signature" to signature,
+                ),
+            ).await()
+            CloudSyncResult.Success(Unit)
+        }.getOrElse { CloudSyncResult.Failure(it.message ?: "Device key enrollment failed.") }
     }
 
-    suspend fun updateCommandStatus(
-        commandId: String,
+    /** Signed, server-verified, single-use claim. Execute only when the result is CLAIMED. */
+    suspend fun claimCommand(command: RemoteCommand): CloudSyncResult<ClaimOutcome> {
+        if (!isFirebaseConfigured()) return CloudSyncResult.NotConfigured
+        if (currentUserUid() == null) return CloudSyncResult.Unauthenticated
+        return runCatching {
+            val signedAt = System.currentTimeMillis()
+            val signature = keyManager.sign(
+                CommandSigning.claimMessage(command.commandId, command.deviceId, command.nonce, signedAt),
+            )
+            val result = functions().getHttpsCallable("claimRemoteCommand").call(
+                mapOf(
+                    "commandId" to command.commandId,
+                    "deviceId" to command.deviceId,
+                    "signedAtEpochMs" to signedAt,
+                    "signature" to signature,
+                ),
+            ).await()
+            val outcome = (result.data as? Map<*, *>)?.get("outcome") as? String
+            CloudSyncResult.Success(
+                runCatching { ClaimOutcome.valueOf(outcome ?: "") }.getOrElse { error("Unexpected claim response.") },
+            )
+        }.getOrElse { CloudSyncResult.Failure(it.message ?: "Unable to claim remote command.") }
+    }
+
+    /**
+     * Signed completion. The server verifies the signature over the exact result text and only
+     * then records EXECUTED / FAILED / REJECTED, so the dashboard shows device-verified results.
+     */
+    suspend fun completeCommand(
+        command: RemoteCommand,
         status: CommandStatus,
         resultMessage: String,
     ): CloudSyncResult<Unit> {
         if (!isFirebaseConfigured()) return CloudSyncResult.NotConfigured
         if (currentUserUid() == null) return CloudSyncResult.Unauthenticated
+        require(status == CommandStatus.EXECUTED || status == CommandStatus.FAILED || status == CommandStatus.REJECTED)
         return runCatching {
-            FirebaseFirestore.getInstance()
-                .collection("commands")
-                .document(commandId)
-                .update(
-                    buildMap<String, Any> {
-                        val now = System.currentTimeMillis()
-                        put("status", status.name)
-                        put("resultMessage", resultMessage)
-                        when (status) {
-                            CommandStatus.EXECUTED -> put("executedAtEpochMs", now)
-                            CommandStatus.FAILED -> put("failedAtEpochMs", now)
-                            CommandStatus.REJECTED -> put("rejectedAtEpochMs", now)
-                            CommandStatus.DELIVERED -> put("deliveredAtEpochMs", now)
-                            CommandStatus.PENDING, CommandStatus.ACKNOWLEDGED -> Unit
-                        }
-                    },
-                )
-                .await()
+            val signedAt = System.currentTimeMillis()
+            val signature = keyManager.sign(
+                CommandSigning.completeMessage(
+                    command.commandId, command.deviceId, command.nonce, status.name, resultMessage, signedAt,
+                ),
+            )
+            functions().getHttpsCallable("completeRemoteCommand").call(
+                mapOf(
+                    "commandId" to command.commandId,
+                    "deviceId" to command.deviceId,
+                    "status" to status.name,
+                    "resultMessage" to resultMessage,
+                    "signedAtEpochMs" to signedAt,
+                    "signature" to signature,
+                ),
+            ).await()
             CloudSyncResult.Success(Unit)
-        }.getOrElse { CloudSyncResult.Failure(it.message ?: "Command status update failed.") }
+        }.getOrElse { CloudSyncResult.Failure(it.message ?: "Command completion failed.") }
     }
 
     fun observePendingCommands(

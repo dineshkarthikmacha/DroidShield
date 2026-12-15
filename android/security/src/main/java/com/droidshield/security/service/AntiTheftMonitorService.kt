@@ -70,6 +70,7 @@ class AntiTheftMonitorService : Service(), SensorEventListener {
         when (intent?.action) {
             ACTION_START_MONITOR -> {
                 repo.updateSettings { it.copy(armed = true) }
+                startForegroundCompat()
                 updateNotification("DroidShield Armed", "Movement, unlock, and remote protection active.")
             }
             ACTION_STOP_MONITOR -> {
@@ -128,6 +129,7 @@ class AntiTheftMonitorService : Service(), SensorEventListener {
             }
             CommandType.MARK_STOLEN -> {
                 repo.updateSettings { it.copy(armed = true, stolenMode = true) }
+                startForegroundCompat()
                 repo.recordIncident(IncidentType.STOLEN_MODE, Severity.CRITICAL, "Device marked as stolen by owner.")
                 serviceScope.launch { locationCollector.captureCurrentLocation() }
                 repo.reportCommandOutcome(commandId, CommandStatus.EXECUTED, "Stolen mode activated.")
@@ -181,7 +183,12 @@ class AntiTheftMonitorService : Service(), SensorEventListener {
             text = "Monitoring device security and remote recovery commands.",
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val hasLocation = ContextCompat.checkSelfPermission(
+            // Alarm / command execution needs only dataSync + mediaPlayback. The location type is
+            // added only while the owner has armed protection or stolen mode is on, because Android 14
+            // refuses to start a location-type service from the background without while-in-use access.
+            val settings = ShieldRepositoryProvider.get(this).settings.value
+            val wantsLocation = settings.armed || settings.stolenMode
+            val hasLocationPermission = ContextCompat.checkSelfPermission(
                 this,
                 Manifest.permission.ACCESS_FINE_LOCATION,
             ) == PackageManager.PERMISSION_GRANTED ||
@@ -190,12 +197,19 @@ class AntiTheftMonitorService : Service(), SensorEventListener {
                     Manifest.permission.ACCESS_COARSE_LOCATION,
                 ) == PackageManager.PERMISSION_GRANTED
 
-            var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or
+            val baseTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-            if (hasLocation) {
-                types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            val withLocation = baseTypes or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            val id = AlertNotifier.FOREGROUND_SERVICE_NOTIFICATION_ID
+            if (wantsLocation && hasLocationPermission) {
+                try {
+                    startForeground(id, notification, withLocation)
+                } catch (_: SecurityException) {
+                    startForeground(id, notification, baseTypes)
+                }
+            } else {
+                startForeground(id, notification, baseTypes)
             }
-            startForeground(AlertNotifier.FOREGROUND_SERVICE_NOTIFICATION_ID, notification, types)
         } else {
             startForeground(AlertNotifier.FOREGROUND_SERVICE_NOTIFICATION_ID, notification)
         }

@@ -27,6 +27,7 @@ import {
   subscribeOwnerIncidents,
   updateOwnerPreferences,
 } from "./services/firebase";
+import { describeCommandStatus, sortDevicesByFreshness } from "./services/commandLifecycle";
 import type {
   AuditLogEntry,
   CommandType,
@@ -86,9 +87,10 @@ export function App() {
     if (!ownerUid || sandboxMode) return;
     const unsubs = [
       subscribeOwnerDevices(ownerUid, (list) => {
-        setDevices(list);
-        if (list.length > 0 && !list.some((d) => d.deviceId === selectedDeviceId)) {
-          setSelectedDeviceId(list[0].deviceId);
+        const fresh = sortDevicesByFreshness(list);
+        setDevices(fresh);
+        if (fresh.length > 0 && !fresh.some((d) => d.deviceId === selectedDeviceId)) {
+          setSelectedDeviceId(fresh[0].deviceId);
         }
       }),
       subscribeOwnerIncidents(ownerUid, setIncidents),
@@ -552,9 +554,20 @@ export function App() {
                 </div>
                 <div className="flex items-center gap-3">
                   <span className="text-slate-400">{cmd.resultMessage ?? ""}</span>
-                  <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-cyan-300">
-                    {cmd.status}
-                  </span>
+                  {(() => {
+                    const view = describeCommandStatus(cmd);
+                    const toneClass =
+                      view.tone === "success"
+                        ? "text-emerald-300"
+                        : view.tone === "danger"
+                          ? "text-rose-300"
+                          : view.tone === "warning"
+                            ? "text-amber-300"
+                            : "text-cyan-300";
+                    return (
+                      <span className={`rounded bg-slate-800 px-2 py-0.5 font-mono ${toneClass}`}>{view.label}</span>
+                    );
+                  })()}
                 </div>
               </div>
             ))}

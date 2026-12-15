@@ -8,8 +8,111 @@ import {
   sendVerifiedOwnerEmailIfConfigured,
 } from "./notifications";
 
+import {
+  AuthError,
+  claimCommandLogic,
+  completeCommandLogic,
+  enrollDeviceKeyLogic,
+  revokeDeviceKeyLogic,
+  type DeviceAuthTx,
+  type StoredCommand,
+  type StoredDeviceKey,
+} from "./deviceAuth";
+
 admin.initializeApp();
 const db = admin.firestore();
+
+/** Adapts the pure device-auth logic to a Firestore transaction (reads first, writes staged). */
+async function runDeviceAuth<T>(fn: (tx: DeviceAuthTx) => Promise<T>): Promise<T> {
+  try {
+    return await db.runTransaction(async (t) => {
+      const staged: Array<() => void> = [];
+      const adapter: DeviceAuthTx = {
+        getCommand: async (id) => {
+          const snap = await t.get(db.collection("commands").doc(id));
+          return snap.exists ? (snap.data() as StoredCommand) : undefined;
+        },
+        updateCommand: (id, patch) => staged.push(() => t.update(db.collection("commands").doc(id), patch)),
+        getDeviceKey: async (id) => {
+          const snap = await t.get(db.collection("deviceKeys").doc(id));
+          return snap.exists ? (snap.data() as StoredDeviceKey) : undefined;
+        },
+        setDeviceKey: (id, key) => staged.push(() => t.set(db.collection("deviceKeys").doc(id), key)),
+        deviceOwnerUid: async (id) => {
+          const snap = await t.get(db.collection("devices").doc(id));
+          return snap.data()?.ownerUid as string | undefined;
+        },
+        audit: (e) => staged.push(() => t.create(db.collection("auditLogs").doc(), { ...e, timestampEpochMs: Date.now() })),
+      };
+      const result = await fn(adapter);
+      staged.forEach((write) => write());
+      return result;
+    });
+  } catch (err) {
+    if (err instanceof AuthError) throw new HttpsError(err.code, err.message);
+    throw err;
+  }
+}
+
+function str(v: unknown): string {
+  return typeof v === "string" ? v : "";
+}
+
+export const enrollDeviceKey = onCall(async (request) => {
+  const d = (request.data ?? {}) as Record<string, unknown>;
+  return runDeviceAuth((tx) =>
+    enrollDeviceKeyLogic(tx, {
+      callerUid: request.auth?.uid,
+      deviceId: str(d.deviceId),
+      publicKeySpkiB64: str(d.publicKey),
+      registrationNonce: str(d.registrationNonce),
+      signedAtEpochMs: Number(d.signedAtEpochMs),
+      signatureB64: str(d.signature),
+      nowEpochMs: Date.now(),
+    }),
+  );
+});
+
+export const claimRemoteCommand = onCall(async (request) => {
+  const d = (request.data ?? {}) as Record<string, unknown>;
+  return runDeviceAuth((tx) =>
+    claimCommandLogic(tx, {
+      callerUid: request.auth?.uid,
+      commandId: str(d.commandId),
+      deviceId: str(d.deviceId),
+      signedAtEpochMs: Number(d.signedAtEpochMs),
+      signatureB64: str(d.signature),
+      nowEpochMs: Date.now(),
+    }),
+  );
+});
+
+export const completeRemoteCommand = onCall(async (request) => {
+  const d = (request.data ?? {}) as Record<string, unknown>;
+  return runDeviceAuth((tx) =>
+    completeCommandLogic(tx, {
+      callerUid: request.auth?.uid,
+      commandId: str(d.commandId),
+      deviceId: str(d.deviceId),
+      status: str(d.status),
+      resultMessage: typeof d.resultMessage === "string" ? d.resultMessage : "",
+      signedAtEpochMs: Number(d.signedAtEpochMs),
+      signatureB64: str(d.signature),
+      nowEpochMs: Date.now(),
+    }),
+  );
+});
+
+export const revokeDeviceKey = onCall(async (request) => {
+  const d = (request.data ?? {}) as Record<string, unknown>;
+  return runDeviceAuth((tx) =>
+    revokeDeviceKeyLogic(tx, {
+      callerUid: request.auth?.uid,
+      deviceId: str(d.deviceId),
+      nowEpochMs: Date.now(),
+    }),
+  );
+});
 
 export const issueRemoteCommand = onCall(async (request) => {
   const callerUid = request.auth?.uid;

@@ -65,7 +65,7 @@ jobs:
           echo "$badging" | head -3
           echo "$badging" | grep -q "package: name='$EXPECTED_PACKAGE' versionCode='$EXPECTED_VERSION_CODE' versionName='$EXPECTED_VERSION_NAME'" \
             || { echo "::error::APK package/version mismatch"; exit 1; }
-          echo "$badging" | grep -q "^sdkVersion:'33'" || { echo "::error::minSdk is not 33"; exit 1; }
+          echo "$badging" | grep -q "^minSdkVersion:'33'" || { echo "::error::minSdk is not 33"; exit 1; }
           sha256sum "$apk" | tee android/app/build/outputs/apk/debug/SHA256SUMS.txt
           echo "firebase_config_embedded=${{ steps.gs.outputs.present }}" | tee android/app/build/outputs/apk/debug/BUILD_INFO.txt
 

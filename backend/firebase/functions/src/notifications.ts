@@ -1,4 +1,5 @@
-import * as admin from "firebase-admin";
+import { getMessaging } from "firebase-admin/messaging";
+import { getAuth } from "firebase-admin/auth";
 import * as nodemailer from "nodemailer";
 import { buildSanitizedIncidentEmailBody, canSendAlertEmail } from "./validation";
 
@@ -13,7 +14,7 @@ export interface PushCommandPayload {
 }
 
 export async function sendHighPriorityCommandPush(payload: PushCommandPayload): Promise<string> {
-  return admin.messaging().send({
+  return getMessaging().send({
     token: payload.fcmToken,
     android: {
       priority: "high",
@@ -38,7 +39,7 @@ export async function sendOwnerAlertPush(params: {
   incidentId: string;
   deviceId: string;
 }): Promise<string> {
-  return admin.messaging().send({
+  return getMessaging().send({
     token: params.fcmToken,
     notification: {
       title: params.title,
@@ -74,7 +75,7 @@ export async function sendVerifiedOwnerEmailIfConfigured(params: {
     return { sent: false, reason: "SMTP_NOT_CONFIGURED" };
   }
 
-  const userRecord = await admin.auth().getUser(params.ownerUid);
+  const userRecord = await getAuth().getUser(params.ownerUid);
   const allowed = canSendAlertEmail({
     ownerEmail: userRecord.email,
     ownerEmailVerified: userRecord.emailVerified,

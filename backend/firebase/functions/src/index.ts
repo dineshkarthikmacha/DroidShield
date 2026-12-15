@@ -1,4 +1,5 @@
-import * as admin from "firebase-admin";
+import { initializeApp, getApps } from "firebase-admin/app";
+import { getFirestore } from "firebase-admin/firestore";
 import { onDocumentCreated } from "firebase-functions/v2/firestore";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 import { validateCommandRequest } from "./validation";
@@ -19,8 +20,8 @@ import {
   type StoredDeviceKey,
 } from "./deviceAuth";
 
-admin.initializeApp();
-const db = admin.firestore();
+if (!getApps().length) { initializeApp(); };
+const db = getFirestore();
 
 /** Adapts the pure device-auth logic to a Firestore transaction (reads first, writes staged). */
 async function runDeviceAuth<T>(fn: (tx: DeviceAuthTx) => Promise<T>): Promise<T> {

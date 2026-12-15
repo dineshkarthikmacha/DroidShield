@@ -1,0 +1,85 @@
+name: Android Build (debug APK)
+
+# Separate from ci.yml so the existing CI is unchanged. Builds the engineering branch,
+# runs unit tests, verifies the APK's package/version, and publishes it as an artifact.
+on:
+  push:
+    branches: [ engineering/complete ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android-debug:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      EXPECTED_PACKAGE: com.droidshield.app
+      EXPECTED_VERSION_NAME: "0.3.0"
+      EXPECTED_VERSION_CODE: "3"
+      FIREBASE_PROJECT_ID: droidshield-59120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-root-directory: android
+
+      # Optional. Add a repository secret GOOGLE_SERVICES_JSON (base64 of google-services.json) to get a
+      # Firebase-enabled APK. The file is never committed and never printed.
+      - name: Install google-services.json (if provided)
+        id: gs
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::GOOGLE_SERVICES_JSON secret not set: the APK builds WITHOUT Firebase config and cannot sign in or sync."
+            exit 0
+          fi
+          echo "$GOOGLE_SERVICES_JSON" | base64 -d > android/app/google-services.json
+          proj=$(jq -r '.project_info.project_id' android/app/google-services.json)
+          pkgs=$(jq -r '.client[].client_info.android_client_info.package_name' android/app/google-services.json)
+          if [ "$proj" != "$FIREBASE_PROJECT_ID" ]; then echo "::error::google-services.json is for project '$proj', expected $FIREBASE_PROJECT_ID"; exit 1; fi
+          echo "$pkgs" | grep -qx "$EXPECTED_PACKAGE" || { echo "::error::google-services.json has no client for $EXPECTED_PACKAGE"; exit 1; }
+          echo "present=true" >> "$GITHUB_OUTPUT"
+
+      - name: Unit tests and debug build
+        working-directory: android
+        run: ./gradlew testDebugUnitTest assembleDebug --no-daemon --stacktrace
+
+      - name: Verify APK package, version and minSdk
+        run: |
+          apk=$(ls android/app/build/outputs/apk/debug/*.apk | head -1)
+          aapt2=$(ls -d "$ANDROID_HOME"/build-tools/*/aapt2 | sort -V | tail -1)
+          badging=$("$aapt2" dump badging "$apk")
+          echo "$badging" | head -3
+          echo "$badging" | grep -q "package: name='$EXPECTED_PACKAGE' versionCode='$EXPECTED_VERSION_CODE' versionName='$EXPECTED_VERSION_NAME'" \
+            || { echo "::error::APK package/version mismatch"; exit 1; }
+          echo "$badging" | grep -q "^sdkVersion:'33'" || { echo "::error::minSdk is not 33"; exit 1; }
+          sha256sum "$apk" | tee android/app/build/outputs/apk/debug/SHA256SUMS.txt
+          echo "firebase_config_embedded=${{ steps.gs.outputs.present }}" | tee android/app/build/outputs/apk/debug/BUILD_INFO.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: droidshield-0.3.0-debug-apk
+          path: |
+            android/app/build/outputs/apk/debug/*.apk
+            android/app/build/outputs/apk/debug/SHA256SUMS.txt
+            android/app/build/outputs/apk/debug/BUILD_INFO.txt
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-unit-test-reports
+          path: android/**/build/reports/tests/
+          if-no-files-found: ignore

@@ -7,8 +7,11 @@ plugins {
 }
 
 val supabaseLocalProperties = Properties().apply {
-    val localPropertiesFile = rootProject.file("../local.properties")
-    if (localPropertiesFile.exists()) localPropertiesFile.inputStream().use(::load)
+    listOf("../local.properties", "local.properties")
+        .map(rootProject::file)
+        .forEach { localPropertiesFile ->
+            if (localPropertiesFile.isFile) localPropertiesFile.inputStream().use(::load)
+        }
 }
 
 fun localSecret(name: String): String =

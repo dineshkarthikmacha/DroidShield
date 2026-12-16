@@ -13,11 +13,16 @@ import com.droidshield.data.BuildConfig
 import com.droidshield.data.security.DeviceKeyManager
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.Auth
+import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.providers.builtin.Email
 import io.github.jan.supabase.createSupabaseClient
 import io.github.jan.supabase.functions.Functions
+import io.github.jan.supabase.functions.functions
 import io.github.jan.supabase.postgrest.Postgrest
 import io.github.jan.supabase.postgrest.from
+import io.github.jan.supabase.postgrest.postgrest
+import io.github.jan.supabase.postgrest.query.filter.FilterOperation
+import io.github.jan.supabase.postgrest.query.filter.FilterOperator
 import io.github.jan.supabase.realtime.PostgresAction
 import io.github.jan.supabase.realtime.Realtime
 import io.github.jan.supabase.realtime.channel
@@ -27,6 +32,7 @@ import io.github.jan.supabase.storage.Storage
 import io.github.jan.supabase.storage.storage
 import io.ktor.client.call.body
 import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.http.ContentType
 import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
 import kotlinx.coroutines.coroutineScope
@@ -39,6 +45,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import java.io.File
 import java.time.Instant
 import java.time.OffsetDateTime
@@ -210,7 +217,7 @@ class SupabaseShieldClient {
             val storagePath = "$uid/${record.deviceId}/${file.name}"
             supabase.storage.from(EVIDENCE_BUCKET).upload(storagePath, file.readBytes()) {
                 upsert = true
-                contentType = record.mimeType
+                contentType = ContentType.Image.JPEG
             }
             supabase.from("incidents").insert(
                 buildJsonObject {
@@ -360,8 +367,10 @@ class SupabaseShieldClient {
         if (currentUserId() == null) return CloudSyncResult.Unauthenticated
         return try {
             val rows = supabase.from("commands").select {
-                eq("device_id", deviceId)
-                eq("status", "PENDING")
+                filter {
+                    eq("device_id", deviceId)
+                    eq("status", "PENDING")
+                }
             }.decodeList<JsonObject>()
             CloudSyncResult.Success(rows.map(::decodeCommand))
         } catch (error: Exception) {
@@ -374,11 +383,11 @@ class SupabaseShieldClient {
         try {
             val inserts = channel.postgresChangeFlow<PostgresAction.Insert>(schema = "public") {
                 table = "commands"
-                filter { eq("device_id", deviceId) }
+                filter(FilterOperation("device_id", FilterOperator.EQ, deviceId))
             }
             val updates = channel.postgresChangeFlow<PostgresAction.Update>(schema = "public") {
                 table = "commands"
-                filter { eq("device_id", deviceId) }
+                filter(FilterOperation("device_id", FilterOperator.EQ, deviceId))
             }
             channel.subscribe(blockUntilSubscribed = true)
             coroutineScope {

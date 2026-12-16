@@ -18,6 +18,7 @@ import {
   logoutOwner,
   onOwnerChange,
   registerOwner,
+  resendOwnerConfirmation,
   subscribeOwnerCommands,
   subscribeOwnerDevices,
   subscribeOwnerEvidence,
@@ -28,6 +29,7 @@ import {
 import {
   describeCommandStatus,
   findPossibleDuplicateDeviceIds,
+  getCommandUnavailableReason,
   isDeviceOnline,
   sortDevicesByFreshness,
 } from "./services/commandLifecycle";
@@ -66,7 +68,8 @@ export function App() {
 
   const [authEmail, setAuthEmail] = useState("");
   const [authPassword, setAuthPassword] = useState("");
-  const [authMessage, setAuthMessage] = useState<string | null>(null);
+  const [authMessage, setAuthMessage] = useState<{ text: string; tone: "error" | "success" } | null>(null);
+  const [confirmationNeeded, setConfirmationNeeded] = useState(false);
   const [commandStatusMsg, setCommandStatusMsg] = useState<string | null>(null);
   const [busyCommand, setBusyCommand] = useState<CommandType | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -126,6 +129,8 @@ export function App() {
 
   const activeDevice = devices.find((d) => d.deviceId === selectedDeviceId) ?? devices[0];
   const possibleDuplicates = findPossibleDuplicateDeviceIds(devices);
+  const commandUnavailableReason = sandboxMode ? undefined : getCommandUnavailableReason(activeDevice);
+  const commandControlsDisabled = busyCommand !== null || (!sandboxMode && Boolean(commandUnavailableReason));
 
   // The backend stores only the latest fix per device, so the track below is built from the
   // real fixes received live during this session. Nothing is fabricated or back-filled.
@@ -144,35 +149,74 @@ export function App() {
   async function handleLogin(e: FormEvent) {
     e.preventDefault();
     setAuthMessage(null);
+    setConfirmationNeeded(false);
     try {
       await loginOwner(authEmail, authPassword);
     } catch (err) {
-      setAuthMessage(err instanceof Error ? err.message : "Sign-in failed.");
+      const message = err instanceof Error ? err.message : "Sign-in failed.";
+      if (message.toLowerCase().includes("email not confirmed")) {
+        setConfirmationNeeded(true);
+        setAuthMessage({
+          text: "Confirm your email using the link in your inbox. You can resend the confirmation below.",
+          tone: "error",
+        });
+      } else {
+        setAuthMessage({ text: message, tone: "error" });
+      }
+    }
+  }
+
+  async function handleResendConfirmation() {
+    if (!authEmail.trim()) {
+      setAuthMessage({ text: "Enter your email address first.", tone: "error" });
+      return;
+    }
+    setAuthMessage(null);
+    try {
+      await resendOwnerConfirmation(authEmail);
+      setAuthMessage({
+        text: "Confirmation email sent. Check your inbox and spam folder, then follow the link before signing in.",
+        tone: "success",
+      });
+    } catch (err) {
+      setAuthMessage({
+        text: err instanceof Error ? err.message : "Could not resend the confirmation email.",
+        tone: "error",
+      });
     }
   }
 
   async function handleGoogleLogin() {
     setAuthMessage(null);
+    setConfirmationNeeded(false);
     try {
       await loginOwnerWithGoogle();
     } catch (err) {
-      setAuthMessage(err instanceof Error ? err.message : "Google sign-in failed.");
+      setAuthMessage({ text: err instanceof Error ? err.message : "Google sign-in failed.", tone: "error" });
     }
   }
 
   async function handleRegister() {
     setAuthMessage(null);
+    setConfirmationNeeded(false);
     try {
       const signedIn = await registerOwner(authEmail, authPassword);
-      if (!signedIn) setAuthMessage("Account created. Check your e-mail and confirm the address, then sign in.");
+      if (!signedIn) {
+        setConfirmationNeeded(true);
+        setAuthMessage({
+          text: "Account created. Confirm your email using the link we sent, then sign in.",
+          tone: "success",
+        });
+      }
     } catch (err) {
-      setAuthMessage(err instanceof Error ? err.message : "Registration failed.");
+      setAuthMessage({ text: err instanceof Error ? err.message : "Registration failed.", tone: "error" });
     }
   }
 
   async function handleRemoteCommand(commandType: CommandType) {
-    if (!activeDevice || busyCommand) return;
+    if (busyCommand) return;
     if (sandboxMode) {
+      if (!activeDevice) return;
       const simulated: RemoteCommandRecord = {
         commandId: `sandbox-cmd-${Date.now()}`,
         deviceId: activeDevice.deviceId,
@@ -185,6 +229,10 @@ export function App() {
       };
       setCommands((prev) => [simulated, ...prev]);
       setCommandStatusMsg(`Sandbox recorded ${commandType} (not sent to real hardware).`);
+      return;
+    }
+    if (commandUnavailableReason) {
+      setCommandStatusMsg(commandUnavailableReason);
       return;
     }
     if (!ownerUid) {
@@ -225,7 +273,10 @@ export function App() {
             <input
               type="email"
               value={authEmail}
-              onChange={(e) => setAuthEmail(e.target.value)}
+              onChange={(e) => {
+                setAuthEmail(e.target.value);
+                setAuthMessage(null);
+              }}
               placeholder="owner@example.com"
               className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
               required
@@ -238,7 +289,21 @@ export function App() {
               className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
               required
             />
-            {authMessage && <p className="text-xs text-rose-400">{authMessage}</p>}
+            {authMessage && (
+              <p className={`text-xs ${authMessage.tone === "success" ? "text-emerald-400" : "text-rose-400"}`}>
+                {authMessage.text}
+              </p>
+            )}
+            {confirmationNeeded && (
+              <button
+                type="button"
+                onClick={handleResendConfirmation}
+                disabled={!isSupabaseConfigured}
+                className="w-full rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2 text-xs font-medium text-amber-200 hover:bg-amber-500/20 disabled:opacity-40"
+              >
+                Resend confirmation email
+              </button>
+            )}
             <div className="flex gap-3">
               <button
                 type="submit"
@@ -397,7 +462,11 @@ export function App() {
                   value={dev.keyEnrolled ? "ENROLLED" : "NOT ENROLLED"}
                   tone={dev.keyEnrolled ? "good" : "bad"}
                 />
-                <DeviceFact label="service_status" value={dev.serviceStatus ?? "UNKNOWN"} tone="neutral" />
+                <DeviceFact
+                  label="service_status"
+                  value={dev.serviceStatus ?? "UNKNOWN"}
+                  tone={dev.serviceStatus?.toUpperCase() === "RUNNING" ? "good" : "warn"}
+                />
                 <DeviceFact label="stolen_mode" value={dev.stolenMode ? "ON" : "OFF"} tone={dev.stolenMode ? "bad" : "neutral"} />
                 <DeviceFact label="battery" value={dev.battery !== undefined ? `${dev.battery}%` : "UNKNOWN"} tone="neutral" />
                 <DeviceFact
@@ -408,8 +477,8 @@ export function App() {
               </div>
               {possibleDuplicates.has(dev.deviceId) && (
                 <p className="mt-3 text-xs text-amber-300">
-                  Possible duplicate: a more recently seen record exists for the same phone model (a reinstall creates a
-                  new device id). Remove this one only after confirming it is stale.
+                  Possible duplicate: a newer record exists for the same phone model. This may be a reinstall or a
+                  separate phone; both records are kept. Remove one only after confirming it is stale.
                 </p>
               )}
             </div>
@@ -431,7 +500,7 @@ export function App() {
             </div>
             <div className="flex flex-wrap gap-2">
               <button
-                disabled={busyCommand !== null}
+                disabled={commandControlsDisabled}
                 onClick={() => handleRemoteCommand(activeDevice?.stolenMode ? "clear_stolen" : "mark_stolen")}
                 className={`rounded-lg px-3 py-2 text-xs font-semibold ${
                   activeDevice?.stolenMode
@@ -442,21 +511,21 @@ export function App() {
                 {activeDevice?.stolenMode ? "Stop Tracker" : "Start Live Tracker"}
               </button>
               <button
-                disabled={busyCommand !== null}
+                disabled={commandControlsDisabled}
                 onClick={() => handleRemoteCommand("capture_evidence")}
                 className="rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-2 text-xs font-semibold text-cyan-200"
               >
                 Capture Photo
               </button>
               <button
-                disabled={busyCommand !== null}
+                disabled={commandControlsDisabled}
                 onClick={() => handleRemoteCommand("remote_alarm")}
                 className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-200"
               >
                 Alarm
               </button>
               <button
-                disabled={busyCommand !== null}
+                disabled={commandControlsDisabled}
                 onClick={() => handleRemoteCommand("sync_location")}
                 className="rounded-lg bg-cyan-500 px-3 py-2 text-xs font-semibold text-slate-950 hover:bg-cyan-400"
               >
@@ -464,6 +533,11 @@ export function App() {
               </button>
             </div>
           </div>
+          {!sandboxMode && commandUnavailableReason && (
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+              {commandUnavailableReason}
+            </div>
+          )}
           {commandStatusMsg && (
             <div className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 p-3 text-xs text-cyan-200">
               {commandStatusMsg}
@@ -582,17 +656,22 @@ export function App() {
           <div>
             <h2 className="text-2xl font-bold text-white">Remote Device Controls</h2>
             <p className="text-sm text-slate-400">
-              Every command generates a unique single-use nonce and a 5-minute expiry. A command is only shown as executed after the phone reports a signed result.
+              Commands use the phone's authenticated foreground monitor and a single-use nonce with a 5-minute expiry. A command is only shown as executed after the phone reports a signed result.
             </p>
           </div>
+          {!sandboxMode && commandUnavailableReason && (
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+              {commandUnavailableReason}
+            </div>
+          )}
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            <ControlButton label="Trigger Remote Alarm" danger busy={busyCommand === "remote_alarm"} disabled={busyCommand !== null} onClick={() => handleRemoteCommand("remote_alarm")} />
-            <ControlButton label="Silence Alarm" busy={busyCommand === "alarm_stop"} disabled={busyCommand !== null} onClick={() => handleRemoteCommand("alarm_stop")} />
-            <ControlButton label="Lock Device Now" busy={busyCommand === "remote_lock"} disabled={busyCommand !== null} onClick={() => handleRemoteCommand("remote_lock")} />
-            <ControlButton label="Start Live Tracker (Stolen)" danger busy={busyCommand === "mark_stolen"} disabled={busyCommand !== null} onClick={() => handleRemoteCommand("mark_stolen")} />
-            <ControlButton label="Capture Authorized Photo" busy={busyCommand === "capture_evidence"} disabled={busyCommand !== null} onClick={() => handleRemoteCommand("capture_evidence")} />
-            <ControlButton label="Clear Stolen Mode" busy={busyCommand === "clear_stolen"} disabled={busyCommand !== null} onClick={() => handleRemoteCommand("clear_stolen")} />
-            <ControlButton label="Force Location Sync" busy={busyCommand === "sync_location"} disabled={busyCommand !== null} onClick={() => handleRemoteCommand("sync_location")} />
+            <ControlButton label="Trigger Remote Alarm" danger busy={busyCommand === "remote_alarm"} disabled={commandControlsDisabled} onClick={() => handleRemoteCommand("remote_alarm")} />
+            <ControlButton label="Silence Alarm" busy={busyCommand === "alarm_stop"} disabled={commandControlsDisabled} onClick={() => handleRemoteCommand("alarm_stop")} />
+            <ControlButton label="Lock Device Now" busy={busyCommand === "remote_lock"} disabled={commandControlsDisabled} onClick={() => handleRemoteCommand("remote_lock")} />
+            <ControlButton label="Start Live Tracker (Stolen)" danger busy={busyCommand === "mark_stolen"} disabled={commandControlsDisabled} onClick={() => handleRemoteCommand("mark_stolen")} />
+            <ControlButton label="Capture Authorized Photo" busy={busyCommand === "capture_evidence"} disabled={commandControlsDisabled} onClick={() => handleRemoteCommand("capture_evidence")} />
+            <ControlButton label="Clear Stolen Mode" busy={busyCommand === "clear_stolen"} disabled={commandControlsDisabled} onClick={() => handleRemoteCommand("clear_stolen")} />
+            <ControlButton label="Force Location Sync" busy={busyCommand === "sync_location"} disabled={commandControlsDisabled} onClick={() => handleRemoteCommand("sync_location")} />
           </div>
           {commandStatusMsg && (
             <div className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 p-3 text-xs text-cyan-200">

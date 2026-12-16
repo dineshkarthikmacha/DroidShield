@@ -5,23 +5,45 @@ import {
   DEVICE_ONLINE_WINDOW_MS,
   describeCommandStatus,
   findPossibleDuplicateDeviceIds,
+  getCommandUnavailableReason,
   isDeviceOnline,
 } from "./commandLifecycle.ts";
 
 const NOW = 1_800_000_000_000;
 
 test("a pending or delivered command is never shown as executed, and expires truthfully", () => {
-  assert.equal(describeCommandStatus({ status: "PENDING", expiresAtEpochMs: NOW + 1000 }, NOW).tone, "neutral");
+  const pending = describeCommandStatus({ status: "PENDING", expiresAtEpochMs: NOW + 1000 }, NOW);
+  assert.equal(pending.tone, "neutral");
+  assert.match(pending.label, /active monitor/);
   assert.equal(describeCommandStatus({ status: "DELIVERED", expiresAtEpochMs: NOW + 1000 }, NOW).final, false);
   const expired = describeCommandStatus({ status: "DELIVERED", expiresAtEpochMs: NOW - 1 }, NOW);
   assert.equal(expired.final, true);
   assert.match(expired.label, /Expired/);
 });
 
-test("FCM acceptance (DELIVERED) is described as waiting, not success", () => {
+test("delivered commands are described as waiting, not success", () => {
   const v = describeCommandStatus({ status: "DELIVERED", expiresAtEpochMs: NOW + 1000 }, NOW);
   assert.match(v.label, /waiting for device/);
   assert.notEqual(v.tone, "success");
+});
+
+test("commands require a fresh heartbeat, enrolled key, and active monitor", () => {
+  const device = {
+    deviceId: "dev-1",
+    ownerUid: "owner-1",
+    deviceName: "Phone",
+    model: "I2202",
+    osVersion: "Android",
+    stolenMode: false,
+    lastSeenEpochMs: NOW,
+    keyEnrolled: true,
+    serviceStatus: "RUNNING",
+  };
+  assert.equal(getCommandUnavailableReason(device, NOW), undefined);
+  assert.match(getCommandUnavailableReason({ ...device, lastSeenEpochMs: NOW - DEVICE_ONLINE_WINDOW_MS - 1 }, NOW)!, /offline/);
+  assert.match(getCommandUnavailableReason({ ...device, keyEnrolled: false }, NOW)!, /security key/);
+  assert.match(getCommandUnavailableReason({ ...device, serviceStatus: "STOPPED" }, NOW)!, /monitor is not running/);
+  assert.match(getCommandUnavailableReason(undefined, NOW)!, /No registered device/);
 });
 
 test("an acknowledged command that stops reporting is shown as stalled", () => {

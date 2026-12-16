@@ -20,8 +20,23 @@ import type {
   SecurityIncident,
 } from "../types/droidshield";
 
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined;
-const supabasePublishableKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined;
+function cleanConfigValue(value: string | undefined): string {
+  return (value ?? "").trim().replace(/^(['"])(.*)\1$/, "$2").trim();
+}
+
+const supabaseUrl = cleanConfigValue(import.meta.env.VITE_SUPABASE_URL);
+const supabasePublishableKey =
+  cleanConfigValue(import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY) ||
+  cleanConfigValue(import.meta.env.VITE_SUPABASE_ANON_KEY);
+
+if (
+  supabasePublishableKey &&
+  (supabasePublishableKey.toLowerCase().startsWith("sb_secret_") || supabasePublishableKey.startsWith("eyJ"))
+) {
+  throw new Error(
+    "VITE_SUPABASE_PUBLISHABLE_KEY must be a publishable key, not a Supabase secret or service_role key.",
+  );
+}
 
 export const isSupabaseConfigured = Boolean(supabaseUrl && supabasePublishableKey);
 
@@ -67,6 +82,16 @@ export function onOwnerChange(cb: (owner: OwnerSession | null) => void): () => v
 export async function loginOwner(email: string, password: string) {
   if (!supabase) throw new Error("Supabase is not configured.");
   const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+  if (error) throw new Error(error.message);
+}
+
+export async function resendOwnerConfirmation(email: string) {
+  if (!supabase) throw new Error("Supabase is not configured.");
+  const { error } = await supabase.auth.resend({
+    type: "signup",
+    email: email.trim(),
+    options: { emailRedirectTo: window.location.origin },
+  });
   if (error) throw new Error(error.message);
 }
 

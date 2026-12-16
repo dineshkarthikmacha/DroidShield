@@ -26,11 +26,11 @@ export function describeCommandStatus(cmd: CommandLike, nowMs = Date.now()): Com
     case "PENDING":
       return nowMs > cmd.expiresAtEpochMs
         ? { label: "Expired - device did not respond", tone: "danger", final: true }
-        : { label: "Queued - waiting for push delivery", tone: "neutral", final: false };
+        : { label: "Queued - waiting for active monitor", tone: "neutral", final: false };
     case "DELIVERED":
       return nowMs > cmd.expiresAtEpochMs
         ? { label: "Expired - device did not respond", tone: "danger", final: true }
-        : { label: "Push sent - waiting for device", tone: "progress", final: false };
+        : { label: "Delivered - waiting for device", tone: "progress", final: false };
     case "ACKNOWLEDGED":
       return cmd.acknowledgedAtEpochMs && nowMs - cmd.acknowledgedAtEpochMs > ACK_STALL_MS
         ? { label: "Device accepted - no result reported", tone: "warning", final: false }
@@ -52,6 +52,21 @@ export function isDeviceOnline(lastSeenEpochMs: number | undefined, nowMs = Date
   return typeof lastSeenEpochMs === "number" && nowMs - lastSeenEpochMs <= DEVICE_ONLINE_WINDOW_MS;
 }
 
+/** Remote commands are only received while the phone's authenticated foreground monitor is active. */
+export function getCommandUnavailableReason(device: DeviceRecord | undefined, nowMs = Date.now()): string | undefined {
+  if (!device) return "No registered device is available for remote commands.";
+  if (!isDeviceOnline(device.lastSeenEpochMs, nowMs)) {
+    return "This device is offline. Open DroidShield on the phone and reconnect it before sending a command.";
+  }
+  if (!device.keyEnrolled) {
+    return "This device has not enrolled its security key. Open DroidShield on the phone and sign in with this owner account.";
+  }
+  if (device.serviceStatus?.toUpperCase() !== "RUNNING") {
+    return "The phone's protection monitor is not running. Arm protection in DroidShield before sending remote commands.";
+  }
+  return undefined;
+}
+
 /** Most recently seen first, so a reinstall's fresh record is the default selection. */
 export function sortDevicesByFreshness<T extends Pick<DeviceRecord, "lastSeenEpochMs">>(devices: T[]): T[] {
   return [...devices].sort((a, b) => (b.lastSeenEpochMs ?? 0) - (a.lastSeenEpochMs ?? 0));
@@ -59,7 +74,7 @@ export function sortDevicesByFreshness<T extends Pick<DeviceRecord, "lastSeenEpo
 
 /**
  * Reinstalling the app creates a new deviceId for the same phone. Returns the ids of older
- * records that share manufacturer+model with a fresher one, so the UI can flag them as possible
+ * records that share model (and manufacturer when present) with a fresher one, so the UI can flag them as possible
  * duplicates (they are never deleted automatically).
  */
 export function findPossibleDuplicateDeviceIds(
@@ -67,7 +82,7 @@ export function findPossibleDuplicateDeviceIds(
 ): Set<string> {
   const groups = new Map<string, typeof devices>();
   for (const d of devices) {
-    const key = `${(d.manufacturer ?? "").toLowerCase()}|${(d.model ?? "").toLowerCase()}`;
+    const key = `${(d.manufacturer ?? "").trim().toLowerCase()}|${d.model.trim().toLowerCase()}`;
     groups.set(key, [...(groups.get(key) ?? []), d]);
   }
   const stale = new Set<string>();

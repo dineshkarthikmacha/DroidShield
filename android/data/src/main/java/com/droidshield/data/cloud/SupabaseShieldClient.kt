@@ -60,14 +60,17 @@ sealed class CloudSyncResult<out T> {
 
 class SupabaseShieldClient {
 
+    private val configuredSupabaseUrl = BuildConfig.SUPABASE_URL.trim()
+    private val configuredSupabasePublishableKey = BuildConfig.SUPABASE_PUBLISHABLE_KEY.trim()
+
     fun isConfigured(): Boolean =
-        BuildConfig.SUPABASE_URL.isNotBlank() &&
-            BuildConfig.SUPABASE_PUBLISHABLE_KEY.isNotBlank()
+        configuredSupabaseUrl.isNotBlank() &&
+            configuredSupabasePublishableKey.isNotBlank()
 
     private val supabase: SupabaseClient by lazy {
         createSupabaseClient(
-            supabaseUrl = BuildConfig.SUPABASE_URL,
-            supabaseKey = BuildConfig.SUPABASE_PUBLISHABLE_KEY,
+            supabaseUrl = configuredSupabaseUrl,
+            supabaseKey = configuredSupabasePublishableKey,
         ) {
             httpEngine = OkHttp.create()
             install(Auth) {

@@ -15,14 +15,26 @@ val supabaseLocalProperties = Properties().apply {
 }
 
 fun localSecret(name: String): String =
-    supabaseLocalProperties.getProperty(name)
-        ?: (findProperty(name) as String?)
-        ?: System.getenv(name)
-        ?: ""
+    sequenceOf(
+        supabaseLocalProperties.getProperty(name),
+        providers.gradleProperty(name).orNull,
+        System.getenv(name),
+    )
+        .map { it.orEmpty().trim().trim('"', '\'').trim() }
+        .firstOrNull { it.isNotBlank() }
+        .orEmpty()
 
+fun String.asBuildConfigString(): String =
+    "\"${replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r")}\""
+
+val supabaseUrl = localSecret("SUPABASE_URL")
 val supabasePublishableKey = localSecret("SUPABASE_PUBLISHABLE_KEY")
-require(!supabasePublishableKey.startsWith("sb_secret_", ignoreCase = true)) {
-    "SUPABASE_PUBLISHABLE_KEY must not contain a Supabase secret key."
+require(
+    supabasePublishableKey.isEmpty() ||
+        (!supabasePublishableKey.startsWith("sb_secret_", ignoreCase = true) &&
+            !supabasePublishableKey.startsWith("eyJ")),
+) {
+    "SECURITY ERROR: SUPABASE_PUBLISHABLE_KEY must be a publishable key, not a Supabase secret or service_role key."
 }
 
 android {
@@ -37,6 +49,8 @@ android {
         versionName = "0.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "SUPABASE_URL", supabaseUrl.asBuildConfigString())
+        buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", supabasePublishableKey.asBuildConfigString())
     }
 
     // Release signing is configured only when the owner supplies a keystore through Gradle
@@ -72,11 +86,6 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
-    }
-
-    defaultConfig {
-        buildConfigField("String", "SUPABASE_URL", "\"${localSecret("SUPABASE_URL").replace("\\", "\\\\").replace("\"", "\\\"")}\"")
-        buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"${supabasePublishableKey.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
     }
 
     compileOptions {

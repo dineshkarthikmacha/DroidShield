@@ -31,6 +31,7 @@ test("device row maps real fields and reports key enrollment", () => {
   assert.equal(d.lastKnownLocation?.latitude, 17.385);
   assert.equal(d.lastSeenEpochMs, Date.parse("2026-12-16T10:00:00.000Z"));
   assert.equal(mapDeviceRow(device({ public_key: null })).keyEnrolled, false);
+  assert.equal(mapDeviceRow(device()).serviceStatus, "RUNNING");
 });
 
 test("missing, out-of-range or 0,0 coordinates never become a map position", () => {

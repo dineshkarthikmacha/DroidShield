@@ -1,7 +1,5 @@
 name: Android Build (debug APK)
 
-# Separate from ci.yml so the existing CI is unchanged. Builds the engineering branch,
-# runs unit tests, verifies the APK's package/version, and publishes it as an artifact.
 on:
   push:
     branches: [ engineering/complete ]
@@ -18,7 +16,6 @@ jobs:
       EXPECTED_PACKAGE: com.droidshield.app
       EXPECTED_VERSION_NAME: "0.3.0"
       EXPECTED_VERSION_CODE: "3"
-      FIREBASE_PROJECT_ID: droidshield-59120
     steps:
       - uses: actions/checkout@v4
 
@@ -27,8 +24,6 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      # ubuntu-latest already ships an Android SDK ($ANDROID_HOME). Accept licenses so Gradle can
-      # download any missing platform/build-tools (compileSdk 36).
       - name: Accept Android SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
@@ -36,23 +31,21 @@ jobs:
         with:
           gradle-root-directory: android
 
-      # Optional. Add a repository secret GOOGLE_SERVICES_JSON (base64 of google-services.json) to get a
-      # Firebase-enabled APK. The file is never committed and never printed.
-      - name: Install google-services.json (if provided)
-        id: gs
+      - name: Configure Supabase local.properties
+        id: sb
         env:
-          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
         run: |
-          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_PUBLISHABLE_KEY" ]; then
             echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::GOOGLE_SERVICES_JSON secret not set: the APK builds WITHOUT Firebase config and cannot sign in or sync."
+            echo "::warning::SUPABASE_URL or SUPABASE_PUBLISHABLE_KEY secret not set."
             exit 0
           fi
-          echo "$GOOGLE_SERVICES_JSON" | base64 -d > android/app/google-services.json
-          proj=$(jq -r '.project_info.project_id' android/app/google-services.json)
-          pkgs=$(jq -r '.client[].client_info.android_client_info.package_name' android/app/google-services.json)
-          if [ "$proj" != "$FIREBASE_PROJECT_ID" ]; then echo "::error::google-services.json is for project '$proj', expected $FIREBASE_PROJECT_ID"; exit 1; fi
-          echo "$pkgs" | grep -qx "$EXPECTED_PACKAGE" || { echo "::error::google-services.json has no client for $EXPECTED_PACKAGE"; exit 1; }
+          cat << EOF > android/local.properties
+          SUPABASE_URL=$SUPABASE_URL
+          SUPABASE_PUBLISHABLE_KEY=$SUPABASE_PUBLISHABLE_KEY
+          EOF
           echo "present=true" >> "$GITHUB_OUTPUT"
 
       - name: Unit tests and debug build
@@ -69,7 +62,7 @@ jobs:
             || { echo "::error::APK package/version mismatch"; exit 1; }
           echo "$badging" | grep -q "^sdkVersion:'33'" || { echo "::error::minSdk is not 33"; exit 1; }
           sha256sum "$apk" | tee android/app/build/outputs/apk/debug/SHA256SUMS.txt
-          echo "firebase_config_embedded=${{ steps.gs.outputs.present }}" | tee android/app/build/outputs/apk/debug/BUILD_INFO.txt
+          echo "supabase_config_embedded=${{ steps.sb.outputs.present }}" | tee android/app/build/outputs/apk/debug/BUILD_INFO.txt
 
       - uses: actions/upload-artifact@v4
         with:

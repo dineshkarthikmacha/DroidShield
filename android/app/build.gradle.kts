@@ -1,11 +1,25 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 }
 
-if (file("google-services.json").exists()) {
-    apply(plugin = "com.google.gms.google-services")
+val supabaseLocalProperties = Properties().apply {
+    val localPropertiesFile = rootProject.file("../local.properties")
+    if (localPropertiesFile.exists()) localPropertiesFile.inputStream().use(::load)
+}
+
+fun localSecret(name: String): String =
+    supabaseLocalProperties.getProperty(name)
+        ?: (findProperty(name) as String?)
+        ?: System.getenv(name)
+        ?: ""
+
+val supabasePublishableKey = localSecret("SUPABASE_PUBLISHABLE_KEY")
+require(!supabasePublishableKey.startsWith("sb_secret_", ignoreCase = true)) {
+    "SUPABASE_PUBLISHABLE_KEY must not contain a Supabase secret key."
 }
 
 android {
@@ -55,6 +69,11 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    defaultConfig {
+        buildConfigField("String", "SUPABASE_URL", "\"${localSecret("SUPABASE_URL").replace("\\", "\\\\").replace("\"", "\\\"")}\"")
+        buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"${supabasePublishableKey.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
     }
 
     compileOptions {

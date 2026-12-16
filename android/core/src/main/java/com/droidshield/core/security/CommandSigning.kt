@@ -4,7 +4,7 @@ import java.security.MessageDigest
 
 /**
  * Canonical messages signed by the device key. These strings MUST match
- * backend/firebase/functions/src/deviceAuth.ts byte for byte (UTF-8, "\n"-joined).
+ * The deployed command verifier's canonical format (UTF-8, "\n"-joined).
  */
 object CommandSigning {
     const val CLAIM_PREFIX = "DROIDSHIELD-CLAIM-V1"

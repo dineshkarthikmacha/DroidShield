@@ -151,10 +151,11 @@ data class DeviceRecord(
     val deviceAdminEnabled: Boolean,
     val batteryUnrestricted: Boolean,
     val failedUnlockCount: Int,
-    val fcmToken: String?,
     val lastKnownLocation: LocationSample?,
     val capabilities: List<ProtectionCapability>,
     val lastSeenEpochMs: Long,
+    val batteryLevelPercent: Int = -1,
+    val serviceStatus: String = "STOPPED",
 )
 
 data class AuditLogEntry(

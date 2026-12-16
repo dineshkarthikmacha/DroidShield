@@ -52,11 +52,6 @@ class LocalShieldStore(context: Context) {
             .apply()
     }
 
-    fun getFcmToken(): String? = prefs.getString(KEY_FCM_TOKEN, null)
-    fun setFcmToken(token: String) {
-        prefs.edit().putString(KEY_FCM_TOKEN, token).apply()
-    }
-
     fun isAlarmActive(): Boolean = prefs.getBoolean(KEY_ALARM_ACTIVE, false)
     fun setAlarmActive(active: Boolean) {
         prefs.edit().putBoolean(KEY_ALARM_ACTIVE, active).apply()
@@ -340,7 +335,6 @@ class LocalShieldStore(context: Context) {
         private const val KEY_REG_NONCE = "registration_nonce"
         private const val KEY_OWNER_UID = "owner_uid"
         private const val KEY_OWNER_EMAIL = "owner_email"
-        private const val KEY_FCM_TOKEN = "fcm_token"
         private const val KEY_ALARM_ACTIVE = "alarm_active"
         private const val KEY_FAILED_UNLOCKS = "failed_unlocks"
         private const val KEY_ARMED = "armed"

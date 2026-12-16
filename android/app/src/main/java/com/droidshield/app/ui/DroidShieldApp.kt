@@ -66,7 +66,7 @@ fun DroidShieldApp(viewModel: DroidShieldViewModel) {
     val currentRoute = backStackEntry?.destination?.route ?: SocDestination.HOME.route
 
     val cloudConnected by viewModel.cloudConnected.collectAsStateWithLifecycle()
-    val firebaseConfigured by viewModel.firebaseConfigured.collectAsStateWithLifecycle()
+    val supabaseConfigured by viewModel.supabaseConfigured.collectAsStateWithLifecycle()
 
     LaunchedEffect(currentRoute) {
         viewModel.refreshCompatibility()
@@ -98,7 +98,7 @@ fun DroidShieldApp(viewModel: DroidShieldViewModel) {
                     actions = {
                         val (connLabel, connTone) = when {
                             cloudConnected -> "CLOUD" to SocEmerald
-                            firebaseConfigured -> "AUTH" to SocAmber
+                            supabaseConfigured -> "AUTH" to SocAmber
                             else -> "LOCAL" to SocCyan
                         }
                         StatusBadge(

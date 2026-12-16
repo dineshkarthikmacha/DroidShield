@@ -53,7 +53,7 @@ class DroidShieldViewModel(application: Application) : AndroidViewModel(applicat
     val alarmActive: StateFlow<Boolean> = repo.alarmActive
     val monitorServiceRunning: StateFlow<Boolean> = repo.monitorServiceRunning
     val failedUnlocks: StateFlow<Int> = repo.failedUnlocks
-    val firebaseConfigured: StateFlow<Boolean> = repo.firebaseConfigured
+    val supabaseConfigured: StateFlow<Boolean> = repo.supabaseConfigured
     val cloudConnected: StateFlow<Boolean> = repo.cloudConnected
     val ownerEmail: StateFlow<String?> = repo.ownerEmail
 
@@ -148,7 +148,7 @@ class DroidShieldViewModel(application: Application) : AndroidViewModel(applicat
                     _cloudUpdateStatus.value = "Up to date (v${res.currentVersionName})."
                 }
                 is CloudUpdateCheckResult.NotConfigured -> {
-                    _cloudUpdateStatus.value = "Enter your HTTPS version.json URL (e.g. Firebase Hosting)."
+                    _cloudUpdateStatus.value = "Enter your HTTPS version.json URL (e.g. a static hosting URL)."
                 }
                 is CloudUpdateCheckResult.Error -> {
                     _cloudUpdateStatus.value = res.message
@@ -330,7 +330,7 @@ class DroidShieldViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 is CloudSyncResult.NotConfigured -> {
                     _authUiState.value = AuthUiState(
-                        statusMessage = "Firebase not configured locally (add android/app/google-services.json).",
+                        statusMessage = "Supabase is not configured locally (set SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY in local.properties).",
                         isError = true,
                     )
                 }
@@ -352,7 +352,7 @@ class DroidShieldViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 is CloudSyncResult.NotConfigured -> {
                     _authUiState.value = AuthUiState(
-                        statusMessage = "Firebase not configured locally (add android/app/google-services.json).",
+                        statusMessage = "Supabase is not configured locally (set SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY in local.properties).",
                         isError = true,
                     )
                 }
@@ -374,11 +374,11 @@ class DroidShieldViewModel(application: Application) : AndroidViewModel(applicat
             refreshCompatibility()
             when (val res = repo.registerAndSyncDevice(_compatSnapshot.value)) {
                 is CloudSyncResult.Success -> {
-                    _authUiState.value = _authUiState.value.copy(statusMessage = "Device synced to Firebase.", isError = false)
+                    _authUiState.value = _authUiState.value.copy(statusMessage = "Device synced to Supabase.", isError = false)
                 }
                 is CloudSyncResult.NotConfigured -> {
                     _authUiState.value = _authUiState.value.copy(
-                        statusMessage = "Local mode active (add android/app/google-services.json for cloud sync).",
+                        statusMessage = "Local mode active (set Supabase credentials in local.properties for cloud sync).",
                         isError = false,
                     )
                 }

@@ -18,9 +18,8 @@ import com.droidshield.core.models.Severity
 import com.droidshield.core.security.CommandReplayGuard
 import com.droidshield.core.security.ReplayCheckResult
 import com.droidshield.data.cloud.CloudSyncResult
-import com.droidshield.data.cloud.FirebaseShieldClient
+import com.droidshield.data.cloud.SupabaseShieldClient
 import com.droidshield.data.local.LocalShieldStore
-import com.google.firebase.firestore.ListenerRegistration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -39,8 +38,9 @@ class ShieldRepository(private val context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val localStore = LocalShieldStore(context)
-    private val firebaseClient = FirebaseShieldClient(context)
-    private var commandListener: ListenerRegistration? = null
+    private val supabaseClient = SupabaseShieldClient()
+    private var commandListener: kotlinx.coroutines.Job? = null
+    private var commandPoller: kotlinx.coroutines.Job? = null
     @Volatile
     private var commandListenerCallback: ((RemoteCommand) -> Unit)? = null
 
@@ -76,20 +76,20 @@ class ShieldRepository(private val context: Context) {
     val failedUnlocks: StateFlow<Int> = _failedUnlocks.asStateFlow()
 
     private val _cloudConnected = MutableStateFlow(
-        firebaseClient.isFirebaseConfigured() && firebaseClient.currentUserUid() != null,
+        supabaseClient.isConfigured() && supabaseClient.currentUserId() != null,
     )
     val cloudConnected: StateFlow<Boolean> = _cloudConnected.asStateFlow()
 
-    private val _firebaseConfigured = MutableStateFlow(firebaseClient.isFirebaseConfigured())
-    val firebaseConfigured: StateFlow<Boolean> = _firebaseConfigured.asStateFlow()
+    private val _supabaseConfigured = MutableStateFlow(supabaseClient.isConfigured())
+    val supabaseConfigured: StateFlow<Boolean> = _supabaseConfigured.asStateFlow()
 
     private val _ownerEmail = MutableStateFlow(
-        firebaseClient.currentUserEmail() ?: localStore.getOwnerEmail(),
+        supabaseClient.currentUserEmail() ?: localStore.getOwnerEmail(),
     )
     val ownerEmail: StateFlow<String?> = _ownerEmail.asStateFlow()
 
     private val _ownerUid = MutableStateFlow(
-        firebaseClient.currentUserUid() ?: localStore.getOwnerUid(),
+        supabaseClient.currentUserId() ?: localStore.getOwnerUid(),
     )
     val ownerUid: StateFlow<String?> = _ownerUid.asStateFlow()
 
@@ -129,7 +129,7 @@ class ShieldRepository(private val context: Context) {
             recordedAtEpochMs = System.currentTimeMillis(),
         )
         _locations.value = localStore.appendLocation(sample)
-        scope.launch { firebaseClient.pushLocation(sample) }
+        scope.launch { supabaseClient.pushLocation(sample) }
         return sample
     }
 
@@ -140,7 +140,7 @@ class ShieldRepository(private val context: Context) {
         evidenceId: String? = null,
     ): SecurityIncident {
         val lastLoc = _locations.value.firstOrNull()
-        val initialStatus = if (firebaseClient.isFirebaseConfigured() && firebaseClient.currentUserUid() != null) {
+        val initialStatus = if (supabaseClient.isConfigured() && supabaseClient.currentUserId() != null) {
             IncidentProcessingStatus.LOCAL_PENDING_SYNC
         } else {
             IncidentProcessingStatus.RECORDED
@@ -161,7 +161,7 @@ class ShieldRepository(private val context: Context) {
         _incidents.value = localStore.appendIncident(incident)
         recordAudit("INCIDENT:${type.name}", summary)
         scope.launch {
-            val res = firebaseClient.pushIncident(incident)
+            val res = supabaseClient.pushIncident(incident)
             if (res is CloudSyncResult.Success) {
                 val synced = incident.copy(processingStatus = IncidentProcessingStatus.SYNCED_CLOUD)
                 _incidents.value = localStore.updateIncident(synced)
@@ -219,7 +219,7 @@ class ShieldRepository(private val context: Context) {
         }
         recordAudit("EVIDENCE_CAPTURED", authorizationNote)
         scope.launch {
-            val res = firebaseClient.uploadEvidence(record)
+            val res = supabaseClient.uploadEvidence(record)
             if (res is CloudSyncResult.Success) {
                 _evidence.value = localStore.appendEvidence(record.copy(uploadedToCloud = true))
             }
@@ -236,11 +236,11 @@ class ShieldRepository(private val context: Context) {
             timestampEpochMs = System.currentTimeMillis(),
         )
         _auditLogs.value = localStore.appendAuditLog(entry)
-        scope.launch { firebaseClient.pushAuditLog(entry) }
+        scope.launch { supabaseClient.pushAuditLog(entry) }
     }
 
     suspend fun signInOwner(email: String, password: String): CloudSyncResult<String> {
-        return when (val res = firebaseClient.signIn(email, password)) {
+        return when (val res = supabaseClient.signIn(email, password)) {
             is CloudSyncResult.Success -> {
                 localStore.setOwnerSession(res.value.first, res.value.second)
                 _ownerUid.value = res.value.first
@@ -256,7 +256,7 @@ class ShieldRepository(private val context: Context) {
     }
 
     suspend fun registerOwner(email: String, password: String): CloudSyncResult<String> {
-        return when (val res = firebaseClient.register(email, password)) {
+        return when (val res = supabaseClient.register(email, password)) {
             is CloudSyncResult.Success -> {
                 localStore.setOwnerSession(res.value.first, res.value.second)
                 _ownerUid.value = res.value.first
@@ -275,9 +275,14 @@ class ShieldRepository(private val context: Context) {
         deviceKeyEnrolled = false
         claimedCommands.clear()
         inFlightCommandIds.clear()
-        commandListener?.remove()
-        commandListener = null
-        firebaseClient.signOut()
+        stopCommandStream()
+        scope.launch {
+            try {
+                supabaseClient.signOut()
+            } catch (error: Exception) {
+                recordAudit("OWNER_SIGN_OUT_FAILED", error.message ?: "Supabase sign-out failed.")
+            }
+        }
         localStore.setOwnerSession(null, null)
         _ownerUid.value = null
         _ownerEmail.value = null
@@ -285,29 +290,19 @@ class ShieldRepository(private val context: Context) {
         recordAudit("OWNER_SIGN_OUT", "Owner signed out on device")
     }
 
-    fun updateFcmToken(token: String) {
-        localStore.setFcmToken(token)
-    }
-
     suspend fun registerAndSyncDevice(snapshot: DeviceCompatSnapshot): CloudSyncResult<Unit> {
-        if (!firebaseClient.isFirebaseConfigured()) {
-            _firebaseConfigured.value = false
+        if (!supabaseClient.isConfigured()) {
+            _supabaseConfigured.value = false
             return CloudSyncResult.NotConfigured
         }
-        _firebaseConfigured.value = true
-        val uid = firebaseClient.currentUserUid() ?: return CloudSyncResult.Unauthenticated
-
-        val tokenRes = firebaseClient.fetchFcmToken()
-        val fcmToken = (tokenRes as? CloudSyncResult.Success)?.value ?: localStore.getFcmToken()
-        if (!fcmToken.isNullOrBlank()) {
-            localStore.setFcmToken(fcmToken)
-        }
+        _supabaseConfigured.value = true
+        val uid = supabaseClient.currentUserId() ?: return CloudSyncResult.Unauthenticated
 
         val currentSettings = _settings.value
         val deviceRecord = DeviceRecord(
             deviceId = deviceId,
             ownerUid = uid,
-            ownerEmail = firebaseClient.currentUserEmail(),
+            ownerEmail = supabaseClient.currentUserEmail(),
             deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
             manufacturer = snapshot.manufacturer,
             model = snapshot.model,
@@ -319,12 +314,13 @@ class ShieldRepository(private val context: Context) {
             deviceAdminEnabled = snapshot.deviceAdminEnabled,
             batteryUnrestricted = snapshot.batteryUnrestricted,
             failedUnlockCount = _failedUnlocks.value,
-            fcmToken = fcmToken,
             lastKnownLocation = _locations.value.firstOrNull(),
             capabilities = FuntouchCompatibility.evaluateCapabilities(snapshot),
             lastSeenEpochMs = System.currentTimeMillis(),
+            batteryLevelPercent = snapshot.batteryLevelPercent,
+            serviceStatus = if (_monitorServiceRunning.value) "RUNNING" else "STOPPED",
         )
-        return firebaseClient.upsertDevice(deviceRecord, localStore.getRegistrationNonce()).also {
+        return supabaseClient.upsertDevice(deviceRecord).also {
             if (it is CloudSyncResult.Success) {
                 ensureDeviceKeyEnrolled()
                 _cloudConnected.value = true
@@ -356,14 +352,14 @@ class ShieldRepository(private val context: Context) {
         scope.launch {
             var lastError = ""
             repeat(COMPLETION_ATTEMPTS) { attempt ->
-                when (val r = firebaseClient.completeCommand(command, status, message)) {
+                when (val r = supabaseClient.completeCommand(command, status, message)) {
                     is CloudSyncResult.Success -> {
                         claimedCommands.remove(commandId)
                         return@launch
                     }
                     is CloudSyncResult.Failure -> lastError = r.message
                     CloudSyncResult.NotConfigured, CloudSyncResult.Unauthenticated -> {
-                        lastError = "Not signed in to Firebase."
+                        lastError = "Not signed in to Supabase."
                     }
                 }
                 kotlinx.coroutines.delay(COMPLETION_RETRY_BASE_MS * (attempt + 1))
@@ -375,16 +371,43 @@ class ShieldRepository(private val context: Context) {
     /** Safe to call repeatedly: attaches the listener once the owner session is available. */
     fun startCommandStream(onValidCommand: (RemoteCommand) -> Unit) {
         commandListenerCallback = onValidCommand
-        if (commandListener != null) return
-        commandListener = firebaseClient.observePendingCommands(deviceId) { command ->
-            if (!inFlightCommandIds.add(command.commandId)) return@observePendingCommands
-            scope.launch { processIncomingCommand(command) }
+        if (commandListener?.isActive == true) return
+        commandListener = scope.launch {
+            while (kotlinx.coroutines.currentCoroutineContext().isActive) {
+                try {
+                    supabaseClient.observeCommandChanges(deviceId, ::receiveIncomingCommand)
+                } catch (error: Exception) {
+                    recordAudit("COMMAND_STREAM_FAILED", error.message ?: "Supabase Realtime stream failed.")
+                    kotlinx.coroutines.delay(COMMAND_POLL_INTERVAL_MS)
+                }
+            }
+        }
+        if (commandPoller?.isActive != true) {
+            commandPoller = scope.launch {
+                while (kotlinx.coroutines.currentCoroutineContext().isActive) {
+                    when (val result = supabaseClient.fetchPendingCommands(deviceId)) {
+                        is CloudSyncResult.Success -> result.value.forEach(::receiveIncomingCommand)
+                        is CloudSyncResult.Failure ->
+                            recordAudit("COMMAND_POLL_FAILED", result.message)
+                        CloudSyncResult.NotConfigured, CloudSyncResult.Unauthenticated -> Unit
+                    }
+                    kotlinx.coroutines.delay(COMMAND_POLL_INTERVAL_MS)
+                }
+            }
         }
     }
 
     fun stopCommandStream() {
-        commandListener?.remove()
+        commandListener?.cancel()
         commandListener = null
+        commandPoller?.cancel()
+        commandPoller = null
+    }
+
+    private fun receiveIncomingCommand(command: RemoteCommand) {
+        if (command.status != CommandStatus.PENDING) return
+        if (!inFlightCommandIds.add(command.commandId)) return
+        scope.launch { processIncomingCommand(command) }
     }
 
     private suspend fun processIncomingCommand(command: RemoteCommand) {
@@ -393,10 +416,10 @@ class ShieldRepository(private val context: Context) {
             ensureDeviceKeyEnrolled()
             var attempt = 0
             while (true) {
-                when (val claim = firebaseClient.claimCommand(command)) {
+                when (val claim = supabaseClient.claimCommand(command)) {
                     is CloudSyncResult.Success -> {
                         when (claim.value) {
-                            FirebaseShieldClient.ClaimOutcome.CLAIMED -> {
+                            SupabaseShieldClient.ClaimOutcome.CLAIMED -> {
                                 claimedCommands[command.commandId] = command
                                 when (val check = validateRemoteCommand(command)) {
                                     is ReplayCheckResult.Accepted -> commandListenerCallback?.invoke(command)
@@ -404,9 +427,9 @@ class ShieldRepository(private val context: Context) {
                                         reportCommandOutcome(command.commandId, CommandStatus.REJECTED, check.reason)
                                 }
                             }
-                            FirebaseShieldClient.ClaimOutcome.EXPIRED ->
+                            SupabaseShieldClient.ClaimOutcome.EXPIRED ->
                                 recordAudit("COMMAND_EXPIRED", "${command.commandId}: expired before claim")
-                            FirebaseShieldClient.ClaimOutcome.ALREADY_CLAIMED -> Unit // duplicate delivery, not an attack
+                            SupabaseShieldClient.ClaimOutcome.ALREADY_CLAIMED -> Unit // duplicate delivery, not an attack
                         }
                         return
                     }
@@ -433,7 +456,7 @@ class ShieldRepository(private val context: Context) {
     /** Idempotent. Enrollment requires the device record (created by registerAndSyncDevice) to exist. */
     suspend fun ensureDeviceKeyEnrolled(): CloudSyncResult<Unit> {
         if (deviceKeyEnrolled) return CloudSyncResult.Success(Unit)
-        val result = firebaseClient.enrollDeviceKey(deviceId, localStore.getRegistrationNonce())
+        val result = supabaseClient.enrollDeviceKey(deviceId, localStore.getRegistrationNonce())
         when (result) {
             is CloudSyncResult.Success -> {
                 deviceKeyEnrolled = true
@@ -443,6 +466,10 @@ class ShieldRepository(private val context: Context) {
             else -> Unit
         }
         return result
+    }
+
+    private companion object {
+        const val COMMAND_POLL_INTERVAL_MS = 15_000L
     }
 }
 

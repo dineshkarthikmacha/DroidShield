@@ -68,7 +68,7 @@ fun SettingsScreen(viewModel: DroidShieldViewModel) {
         item {
             ExpandableSection(
                 title = "Owner Account",
-                subtitle = ownerEmail ?: "Not signed in to Firebase",
+                subtitle = ownerEmail ?: "Not signed in to Supabase",
                 badgeLabel = if (ownerEmail != null) "VERIFIED" else "LOCAL",
                 badgeColor = if (ownerEmail != null) SocEmerald else SocAmber,
                 expanded = expandAccount,

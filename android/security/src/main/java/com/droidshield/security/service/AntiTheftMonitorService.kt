@@ -92,7 +92,7 @@ class AntiTheftMonitorService : Service(), SensorEventListener {
                 updateNotification("DroidShield Armed", "Alarm silenced by owner.")
             }
             ACTION_WAKE_COMMAND_STREAM -> {
-                // onCreate attaches the authenticated owner-scoped Firestore listener.
+                // onCreate attaches the authenticated device-scoped Supabase Realtime stream.
                 updateNotification("DroidShield Protection Active", "Checking pending owner commands.")
             }
             ACTION_EXECUTE_COMMAND -> {

@@ -21,8 +21,5 @@ dependencies {
     implementation(project(":core"))
     implementation(project(":data"))
     implementation(libs.androidx.core.ktx)
-    implementation(platform(libs.firebase.bom))
-    implementation(libs.firebase.messaging)
-
     testImplementation(libs.junit)
 }

@@ -94,7 +94,7 @@ export const SANDBOX_COMMANDS: RemoteCommandRecord[] = [
   {
     commandId: "cmd-sandbox-1",
     deviceId: "sandbox-iqoo-neo6-demo",
-    commandType: "SYNC_LOCATION",
+    commandType: "sync_location",
     status: "EXECUTED",
     nonce: "a91b2c3d4e5f67890123456789abcdef",
     issuedAtEpochMs: now - 300_000,

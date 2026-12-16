@@ -1,13 +1,14 @@
 export type CapabilityStatus = "SUPPORTED" | "REQUIRES_SETUP" | "UNSUPPORTED_BY_OS";
 
+/** The 7 commands accepted by the issue-remote-command Edge Function (matches public.commands.type). */
 export type CommandType =
-  | "ALARM_START"
-  | "ALARM_STOP"
-  | "LOCK_DEVICE"
-  | "MARK_STOLEN"
-  | "CLEAR_STOLEN"
-  | "SYNC_LOCATION"
-  | "CAPTURE_EVIDENCE";
+  | "remote_alarm"
+  | "alarm_stop"
+  | "remote_lock"
+  | "capture_evidence"
+  | "mark_stolen"
+  | "clear_stolen"
+  | "sync_location";
 
 export type CommandStatus = "PENDING" | "DELIVERED" | "ACKNOWLEDGED" | "EXECUTED" | "REJECTED" | "FAILED";
 
@@ -27,8 +28,9 @@ export interface LocationSample {
   deviceId: string;
   latitude: number;
   longitude: number;
-  accuracyMeters: number;
-  provider: string;
+  /** Not stored by the backend schema; present only when a source provides it. */
+  accuracyMeters?: number;
+  provider?: string;
   recordedAtEpochMs: number;
 }
 
@@ -37,26 +39,32 @@ export interface DeviceRecord {
   ownerUid: string;
   ownerEmail?: string;
   deviceName: string;
-  manufacturer: string;
   model: string;
   osVersion: string;
-  funtouchVersion: string;
-  armed: boolean;
   stolenMode: boolean;
-  alarmActive: boolean;
-  deviceAdminEnabled: boolean;
-  batteryUnrestricted: boolean;
-  failedUnlockCount: number;
   lastKnownLocation?: LocationSample;
-  capabilities: Record<string, CapabilityStatus>;
   lastSeenEpochMs: number;
+  /** Reported by the device's heartbeat (public.devices.service_status). */
+  serviceStatus?: string;
+  battery?: number;
+  /** True once the device's ECDSA public key is enrolled; commands cannot be issued before that. */
+  keyEnrolled?: boolean;
+  /** Fields below exist only in the offline sandbox preview; the Supabase schema does not store them. */
+  manufacturer?: string;
+  funtouchVersion?: string;
+  armed?: boolean;
+  alarmActive?: boolean;
+  deviceAdminEnabled?: boolean;
+  batteryUnrestricted?: boolean;
+  failedUnlockCount?: number;
+  capabilities?: Record<string, CapabilityStatus>;
 }
 
 export interface SecurityIncident {
   incidentId: string;
   deviceId: string;
   type: string;
-  severity: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
+  severity: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL" | "UNSPECIFIED";
   summary: string;
   occurredAtEpochMs: number;
   latitude?: number;

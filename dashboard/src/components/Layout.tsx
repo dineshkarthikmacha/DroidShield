@@ -100,10 +100,10 @@ export function Layout({
       <main className="flex-1 overflow-y-auto">
         {sandboxMode && (
           <div className="border-b border-amber-500/30 bg-amber-500/10 px-6 py-2 text-xs text-amber-200">
-            <strong>Sandbox Preview Mode:</strong> Firebase Web environment variables are not
-            configured in <code className="rounded bg-slate-900 px-1">dashboard/.env</code>.
-            Displaying sample iQOO Neo 6 telemetry; live device commands require Firebase Auth +
-            Firestore configuration.
+            <strong>Sandbox Preview Mode:</strong> Supabase environment variables
+            (VITE_SUPABASE_URL, VITE_SUPABASE_PUBLISHABLE_KEY) are not configured in{" "}
+            <code className="rounded bg-slate-900 px-1">dashboard/.env</code>. Displaying sample
+            iQOO Neo 6 telemetry; live device commands require Supabase Auth and the Edge Functions.
           </div>
         )}
         <div className="mx-auto max-w-6xl p-6">{children}</div>

@@ -13,7 +13,7 @@ test("builds pending command with bounded TTL and valid nonce", () => {
   const payload = buildRemoteCommandPayload({
     deviceId: "iqoo-neo6",
     ownerUid: "owner-123",
-    commandType: "ALARM_START",
+    commandType: "remote_alarm",
     nowMs: 1000,
     ttlMs: 120_000,
     nonce: "0123456789abcdef0123456789abcdef",

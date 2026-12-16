@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
-import { onAuthStateChanged } from "firebase/auth";
 import { Layout } from "./components/Layout";
 import { LiveMap } from "./components/LiveMap";
 import {
@@ -12,22 +11,26 @@ import {
   SANDBOX_LOCATIONS,
 } from "./data/sandboxData";
 import {
-  auth,
-  dispatchReplayProtectedCommand,
-  fetchDeviceLocationHistory,
-  isFirebaseWebConfigured,
+  dispatchRemoteCommand,
+  isSupabaseConfigured,
   loginOwner,
   loginOwnerWithGoogle,
   logoutOwner,
+  onOwnerChange,
   registerOwner,
-  subscribeOwnerAuditLogs,
   subscribeOwnerCommands,
   subscribeOwnerDevices,
   subscribeOwnerEvidence,
   subscribeOwnerIncidents,
+  subscribeOwnerSecurityEvents,
   updateOwnerPreferences,
-} from "./services/firebase";
-import { describeCommandStatus, sortDevicesByFreshness } from "./services/commandLifecycle";
+} from "./services/supabase";
+import {
+  describeCommandStatus,
+  findPossibleDuplicateDeviceIds,
+  isDeviceOnline,
+  sortDevicesByFreshness,
+} from "./services/commandLifecycle";
 import type {
   AuditLogEntry,
   CommandType,
@@ -40,10 +43,10 @@ import type {
 } from "./types/droidshield";
 
 export function App() {
-  const [page, setPage] = useState<PageKey>(isFirebaseWebConfigured ? "login" : "overview");
+  const [page, setPage] = useState<PageKey>(isSupabaseConfigured ? "login" : "overview");
   const [ownerUid, setOwnerUid] = useState<string | null>(null);
   const [ownerEmail, setOwnerEmail] = useState<string | null>(null);
-  const [sandboxMode, setSandboxMode] = useState<boolean>(!isFirebaseWebConfigured);
+  const [sandboxMode, setSandboxMode] = useState<boolean>(!isSupabaseConfigured);
 
   const [devices, setDevices] = useState<DeviceRecord[]>(sandboxMode ? [SANDBOX_DEVICE] : []);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>(
@@ -65,51 +68,78 @@ export function App() {
   const [authPassword, setAuthPassword] = useState("");
   const [authMessage, setAuthMessage] = useState<string | null>(null);
   const [commandStatusMsg, setCommandStatusMsg] = useState<string | null>(null);
+  const [busyCommand, setBusyCommand] = useState<CommandType | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
   const [emailAlertsEnabled, setEmailAlertsEnabled] = useState(false);
   const [pushAlertsEnabled, setPushAlertsEnabled] = useState(true);
 
   useEffect(() => {
-    if (!auth) return;
-    return onAuthStateChanged(auth, (user) => {
-      if (user) {
-        setOwnerUid(user.uid);
-        setOwnerEmail(user.email);
+    return onOwnerChange((owner) => {
+      if (owner) {
+        setOwnerUid(owner.uid);
+        setOwnerEmail(owner.email);
+        setEmailAlertsEnabled(owner.preferences.emailAlertsEnabled);
+        setPushAlertsEnabled(owner.preferences.pushAlertsEnabled);
         setSandboxMode(false);
-        setPage("overview");
+        setPage((current) => (current === "login" ? "overview" : current));
       } else {
         setOwnerUid(null);
         setOwnerEmail(null);
+        if (isSupabaseConfigured) {
+          // Never keep another account's data on screen after sign-out.
+          setDevices([]);
+          setIncidents([]);
+          setCommands([]);
+          setEvidence([]);
+          setAuditLogs([]);
+          setLocations([]);
+          setSelectedDeviceId("");
+          setPage("login");
+        }
       }
     });
   }, []);
 
   useEffect(() => {
     if (!ownerUid || sandboxMode) return;
+    setSyncError(null);
+    const onError = (m: string) => setSyncError(m);
     const unsubs = [
-      subscribeOwnerDevices(ownerUid, (list) => {
-        const fresh = sortDevicesByFreshness(list);
-        setDevices(fresh);
-        if (fresh.length > 0 && !fresh.some((d) => d.deviceId === selectedDeviceId)) {
-          setSelectedDeviceId(fresh[0].deviceId);
-        }
-      }),
-      subscribeOwnerIncidents(ownerUid, setIncidents),
-      subscribeOwnerCommands(ownerUid, setCommands),
-      subscribeOwnerEvidence(ownerUid, setEvidence),
-      subscribeOwnerAuditLogs(ownerUid, setAuditLogs),
+      subscribeOwnerDevices(
+        ownerUid,
+        (list) => {
+          const fresh = sortDevicesByFreshness(list);
+          setDevices(fresh);
+          setSelectedDeviceId((current) =>
+            fresh.length > 0 && !fresh.some((d) => d.deviceId === current) ? fresh[0].deviceId : current,
+          );
+        },
+        onError,
+      ),
+      subscribeOwnerIncidents(ownerUid, setIncidents, onError),
+      subscribeOwnerCommands(ownerUid, setCommands, onError),
+      subscribeOwnerEvidence(ownerUid, setEvidence, onError),
+      subscribeOwnerSecurityEvents(ownerUid, setAuditLogs, onError),
     ];
     return () => unsubs.forEach((u) => u());
-  }, [ownerUid, sandboxMode, selectedDeviceId]);
-
-  useEffect(() => {
-    if (sandboxMode || !selectedDeviceId || !ownerUid) return;
-    setLocations([]);
-    fetchDeviceLocationHistory(selectedDeviceId)
-      .then((history) => setLocations(history.filter((sample) => sample.deviceId === selectedDeviceId)))
-      .catch(() => setLocations([]));
-  }, [selectedDeviceId, ownerUid, sandboxMode]);
+  }, [ownerUid, sandboxMode]);
 
   const activeDevice = devices.find((d) => d.deviceId === selectedDeviceId) ?? devices[0];
+  const possibleDuplicates = findPossibleDuplicateDeviceIds(devices);
+
+  // The backend stores only the latest fix per device, so the track below is built from the
+  // real fixes received live during this session. Nothing is fabricated or back-filled.
+  const activeFix = activeDevice?.lastKnownLocation;
+  useEffect(() => {
+    if (sandboxMode) return;
+    setLocations([]);
+  }, [activeDevice?.deviceId, sandboxMode]);
+  useEffect(() => {
+    if (sandboxMode || !activeFix) return;
+    setLocations((prev) =>
+      prev.some((p) => p.locationId === activeFix.locationId) ? prev : [activeFix, ...prev].slice(0, 100),
+    );
+  }, [activeFix?.locationId, sandboxMode]);
 
   async function handleLogin(e: FormEvent) {
     e.preventDefault();
@@ -133,14 +163,15 @@ export function App() {
   async function handleRegister() {
     setAuthMessage(null);
     try {
-      await registerOwner(authEmail, authPassword);
+      const signedIn = await registerOwner(authEmail, authPassword);
+      if (!signedIn) setAuthMessage("Account created. Check your e-mail and confirm the address, then sign in.");
     } catch (err) {
       setAuthMessage(err instanceof Error ? err.message : "Registration failed.");
     }
   }
 
   async function handleRemoteCommand(commandType: CommandType) {
-    if (!activeDevice) return;
+    if (!activeDevice || busyCommand) return;
     if (sandboxMode) {
       const simulated: RemoteCommandRecord = {
         commandId: `sandbox-cmd-${Date.now()}`,
@@ -150,7 +181,7 @@ export function App() {
         nonce: crypto.randomUUID().replace(/-/g, ""),
         issuedAtEpochMs: Date.now(),
         expiresAtEpochMs: Date.now() + 300_000,
-        resultMessage: "Sandbox preview only — connect Firebase to dispatch to physical phone.",
+        resultMessage: "Sandbox preview only - connect Supabase to dispatch to a physical phone.",
       };
       setCommands((prev) => [simulated, ...prev]);
       setCommandStatusMsg(`Sandbox recorded ${commandType} (not sent to real hardware).`);
@@ -161,15 +192,18 @@ export function App() {
       setPage("login");
       return;
     }
+    setBusyCommand(commandType);
+    setCommandStatusMsg(`Sending ${commandType}...`);
     try {
-      const created = await dispatchReplayProtectedCommand({
-        ownerUid,
-        deviceId: activeDevice.deviceId,
-        commandType,
-      });
-      setCommandStatusMsg(`Issued ${commandType} (nonce ${created.nonce.slice(0, 8)}...)`);
+      const issued = await dispatchRemoteCommand({ deviceId: activeDevice.deviceId, commandType });
+      // Queued is not success: the history below turns green only after the phone reports a verified result.
+      setCommandStatusMsg(
+        `Queued ${issued.type} (nonce ${issued.nonce.slice(0, 8)}...). Waiting for the phone to accept and report - see Command Execution History.`,
+      );
     } catch (err) {
-      setCommandStatusMsg(err instanceof Error ? err.message : "Failed to issue command.");
+      setCommandStatusMsg(`Not sent: ${err instanceof Error ? err.message : "Failed to issue command."}`);
+    } finally {
+      setBusyCommand(null);
     }
   }
 
@@ -208,7 +242,7 @@ export function App() {
             <div className="flex gap-3">
               <button
                 type="submit"
-                disabled={!isFirebaseWebConfigured}
+                disabled={!isSupabaseConfigured}
                 className="flex-1 rounded-lg bg-cyan-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-cyan-400 disabled:opacity-40"
               >
                 Sign In
@@ -216,7 +250,7 @@ export function App() {
               <button
                 type="button"
                 onClick={handleRegister}
-                disabled={!isFirebaseWebConfigured}
+                disabled={!isSupabaseConfigured}
                 className="flex-1 rounded-lg border border-slate-700 px-4 py-2 text-sm font-semibold text-slate-200 hover:bg-slate-800 disabled:opacity-40"
               >
                 Register
@@ -225,13 +259,13 @@ export function App() {
             <button
               type="button"
               onClick={handleGoogleLogin}
-              disabled={!isFirebaseWebConfigured}
+              disabled={!isSupabaseConfigured}
               className="w-full rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-4 py-2 text-sm font-semibold text-cyan-200 hover:bg-cyan-500/20 disabled:opacity-40"
             >
               Continue with Google (Gmail)
             </button>
           </form>
-          {!isFirebaseWebConfigured && (
+          {!isSupabaseConfigured && (
             <button
               onClick={() => {
                 setSandboxMode(true);
@@ -245,7 +279,7 @@ export function App() {
               }}
               className="mt-4 w-full rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2 text-xs font-medium text-amber-200"
             >
-              Open Sandbox Preview (Firebase .env not configured)
+              Open Sandbox Preview (Supabase .env not configured)
             </button>
           )}
         </div>
@@ -253,6 +287,11 @@ export function App() {
 
       {page === "overview" && (
         <div className="space-y-6">
+          {syncError && (
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+              {syncError}
+            </div>
+          )}
           <header className="flex flex-wrap items-center justify-between gap-4">
             <div>
               <h2 className="text-2xl font-bold text-white">Security Overview</h2>
@@ -265,16 +304,16 @@ export function App() {
                 className={`rounded-full px-3 py-1 text-xs font-semibold ${
                   activeDevice.stolenMode
                     ? "bg-rose-500/20 text-rose-300 ring-1 ring-rose-500/40"
-                    : activeDevice.armed
+                    : isDeviceOnline(activeDevice.lastSeenEpochMs)
                       ? "bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/40"
                       : "bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40"
                 }`}
               >
                 {activeDevice.stolenMode
                   ? "STOLEN RECOVERY MODE"
-                  : activeDevice.armed
-                    ? "ARMED & PROTECTED"
-                    : "DISARMED"}
+                  : isDeviceOnline(activeDevice.lastSeenEpochMs)
+                    ? "DEVICE ONLINE"
+                    : "DEVICE OFFLINE"}
               </span>
             )}
           </header>
@@ -283,12 +322,12 @@ export function App() {
             <StatCard label="Registered Devices" value={String(devices.length)} />
             <StatCard label="Security Incidents" value={String(incidents.length)} />
             <StatCard
-              label="Failed Unlocks"
-              value={String(activeDevice?.failedUnlockCount ?? 0)}
+              label="Battery"
+              value={activeDevice?.battery !== undefined ? `${activeDevice.battery}%` : "Unknown"}
             />
             <StatCard
-              label="Device Admin"
-              value={activeDevice?.deviceAdminEnabled ? "ACTIVE" : "INACTIVE"}
+              label="Last Seen"
+              value={activeDevice?.lastSeenEpochMs ? new Date(activeDevice.lastSeenEpochMs).toLocaleTimeString() : "Never"}
             />
           </div>
 
@@ -336,7 +375,8 @@ export function App() {
                 <div>
                   <h3 className="text-lg font-bold text-white">{dev.deviceName}</h3>
                   <p className="text-xs text-slate-400">
-                    {dev.manufacturer} {dev.model} • {dev.osVersion} • {dev.funtouchVersion}
+                    {[dev.manufacturer, dev.model, dev.osVersion, dev.funtouchVersion].filter(Boolean).join(" • ")} •{" "}
+                    <span className="font-mono">{dev.deviceId.slice(0, 12)}</span>
                   </p>
                 </div>
                 <button
@@ -347,26 +387,31 @@ export function App() {
                 </button>
               </div>
               <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                {Object.entries(dev.capabilities ?? {}).map(([cap, status]) => (
-                  <div
-                    key={cap}
-                    className="flex items-center justify-between rounded-lg bg-slate-950/80 px-3 py-2 text-xs"
-                  >
-                    <span className="font-mono text-slate-300">{cap}</span>
-                    <span
-                      className={
-                        status === "SUPPORTED"
-                          ? "text-emerald-400"
-                          : status === "REQUIRES_SETUP"
-                            ? "text-amber-400"
-                            : "text-rose-400"
-                      }
-                    >
-                      {status}
-                    </span>
-                  </div>
-                ))}
+                <DeviceFact
+                  label="connection"
+                  value={isDeviceOnline(dev.lastSeenEpochMs) ? "ONLINE" : "OFFLINE"}
+                  tone={isDeviceOnline(dev.lastSeenEpochMs) ? "good" : "warn"}
+                />
+                <DeviceFact
+                  label="command_key"
+                  value={dev.keyEnrolled ? "ENROLLED" : "NOT ENROLLED"}
+                  tone={dev.keyEnrolled ? "good" : "bad"}
+                />
+                <DeviceFact label="service_status" value={dev.serviceStatus ?? "UNKNOWN"} tone="neutral" />
+                <DeviceFact label="stolen_mode" value={dev.stolenMode ? "ON" : "OFF"} tone={dev.stolenMode ? "bad" : "neutral"} />
+                <DeviceFact label="battery" value={dev.battery !== undefined ? `${dev.battery}%` : "UNKNOWN"} tone="neutral" />
+                <DeviceFact
+                  label="last_seen"
+                  value={dev.lastSeenEpochMs ? new Date(dev.lastSeenEpochMs).toLocaleString() : "NEVER"}
+                  tone="neutral"
+                />
               </div>
+              {possibleDuplicates.has(dev.deviceId) && (
+                <p className="mt-3 text-xs text-amber-300">
+                  Possible duplicate: a more recently seen record exists for the same phone model (a reinstall creates a
+                  new device id). Remove this one only after confirming it is stale.
+                </p>
+              )}
             </div>
           ))}
           {devices.length === 0 && (
@@ -386,7 +431,8 @@ export function App() {
             </div>
             <div className="flex flex-wrap gap-2">
               <button
-                onClick={() => handleRemoteCommand(activeDevice?.stolenMode ? "CLEAR_STOLEN" : "MARK_STOLEN")}
+                disabled={busyCommand !== null}
+                onClick={() => handleRemoteCommand(activeDevice?.stolenMode ? "clear_stolen" : "mark_stolen")}
                 className={`rounded-lg px-3 py-2 text-xs font-semibold ${
                   activeDevice?.stolenMode
                     ? "bg-amber-500 text-slate-950"
@@ -396,19 +442,22 @@ export function App() {
                 {activeDevice?.stolenMode ? "Stop Tracker" : "Start Live Tracker"}
               </button>
               <button
-                onClick={() => handleRemoteCommand("CAPTURE_EVIDENCE")}
+                disabled={busyCommand !== null}
+                onClick={() => handleRemoteCommand("capture_evidence")}
                 className="rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-2 text-xs font-semibold text-cyan-200"
               >
                 Capture Photo
               </button>
               <button
-                onClick={() => handleRemoteCommand("ALARM_START")}
+                disabled={busyCommand !== null}
+                onClick={() => handleRemoteCommand("remote_alarm")}
                 className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-200"
               >
                 Alarm
               </button>
               <button
-                onClick={() => handleRemoteCommand("SYNC_LOCATION")}
+                disabled={busyCommand !== null}
+                onClick={() => handleRemoteCommand("sync_location")}
                 className="rounded-lg bg-cyan-500 px-3 py-2 text-xs font-semibold text-slate-950 hover:bg-cyan-400"
               >
                 Refresh Location
@@ -421,6 +470,12 @@ export function App() {
             </div>
           )}
           <LiveMap latest={activeDevice?.lastKnownLocation ?? locations[0]} history={locations} />
+          {!sandboxMode && (
+            <p className="text-[11px] text-slate-500">
+              The backend keeps only the latest fix per device. The list below is the live track received since you
+              opened this page.
+            </p>
+          )}
           <div className="space-y-2">
             {locations.map((loc) => (
               <div
@@ -431,7 +486,10 @@ export function App() {
                   {loc.latitude.toFixed(6)}, {loc.longitude.toFixed(6)}
                 </span>
                 <span className="text-slate-400">
-                  {loc.provider} • ±{Math.round(loc.accuracyMeters)}m •{" "}
+                  {[loc.provider, loc.accuracyMeters !== undefined ? `±${Math.round(loc.accuracyMeters)}m` : null]
+                    .filter(Boolean)
+                    .join(" • ")}
+                  {loc.provider || loc.accuracyMeters !== undefined ? " • " : ""}
                   {new Date(loc.recordedAtEpochMs).toLocaleString()}
                 </span>
               </div>
@@ -489,8 +547,8 @@ export function App() {
         <div className="space-y-4">
           <h2 className="text-2xl font-bold text-white">Authorized Evidence Management</h2>
           <p className="text-sm text-slate-400">
-            Evidence items are encrypted in transit and access-controlled by owner UID in Firebase
-            Storage.
+            Evidence items are encrypted in transit and access-controlled by owner ID in a private Supabase
+            Storage bucket.
           </p>
           <div className="grid gap-4 md:grid-cols-2">
             {evidence.map((ev) => (
@@ -524,17 +582,17 @@ export function App() {
           <div>
             <h2 className="text-2xl font-bold text-white">Remote Device Controls</h2>
             <p className="text-sm text-slate-400">
-              Every command generates a unique single-use nonce and expiration timestamp.
+              Every command generates a unique single-use nonce and a 5-minute expiry. A command is only shown as executed after the phone reports a signed result.
             </p>
           </div>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            <ControlButton label="Trigger Remote Alarm" danger onClick={() => handleRemoteCommand("ALARM_START")} />
-            <ControlButton label="Silence Alarm" onClick={() => handleRemoteCommand("ALARM_STOP")} />
-            <ControlButton label="Lock Device Now" onClick={() => handleRemoteCommand("LOCK_DEVICE")} />
-            <ControlButton label="Start Live Tracker (Stolen)" danger onClick={() => handleRemoteCommand("MARK_STOLEN")} />
-            <ControlButton label="Capture Authorized Photo" onClick={() => handleRemoteCommand("CAPTURE_EVIDENCE")} />
-            <ControlButton label="Clear Stolen Mode" onClick={() => handleRemoteCommand("CLEAR_STOLEN")} />
-            <ControlButton label="Force Location Sync" onClick={() => handleRemoteCommand("SYNC_LOCATION")} />
+            <ControlButton label="Trigger Remote Alarm" danger busy={busyCommand === "remote_alarm"} disabled={busyCommand !== null} onClick={() => handleRemoteCommand("remote_alarm")} />
+            <ControlButton label="Silence Alarm" busy={busyCommand === "alarm_stop"} disabled={busyCommand !== null} onClick={() => handleRemoteCommand("alarm_stop")} />
+            <ControlButton label="Lock Device Now" busy={busyCommand === "remote_lock"} disabled={busyCommand !== null} onClick={() => handleRemoteCommand("remote_lock")} />
+            <ControlButton label="Start Live Tracker (Stolen)" danger busy={busyCommand === "mark_stolen"} disabled={busyCommand !== null} onClick={() => handleRemoteCommand("mark_stolen")} />
+            <ControlButton label="Capture Authorized Photo" busy={busyCommand === "capture_evidence"} disabled={busyCommand !== null} onClick={() => handleRemoteCommand("capture_evidence")} />
+            <ControlButton label="Clear Stolen Mode" busy={busyCommand === "clear_stolen"} disabled={busyCommand !== null} onClick={() => handleRemoteCommand("clear_stolen")} />
+            <ControlButton label="Force Location Sync" busy={busyCommand === "sync_location"} disabled={busyCommand !== null} onClick={() => handleRemoteCommand("sync_location")} />
           </div>
           {commandStatusMsg && (
             <div className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 p-3 text-xs text-cyan-200">
@@ -582,7 +640,7 @@ export function App() {
             Alerts are dispatched exclusively to your verified owner account.
           </p>
           <label className="flex items-center justify-between text-sm">
-            <span>Push Notifications (FCM)</span>
+            <span>Push Notifications</span>
             <input
               type="checkbox"
               checked={pushAlertsEnabled}
@@ -628,25 +686,49 @@ function StatCard({ label, value }: { label: string; value: string }) {
   );
 }
 
+function DeviceFact({
+  label,
+  value,
+  tone,
+}: {
+  label: string;
+  value: string;
+  tone: "good" | "warn" | "bad" | "neutral";
+}) {
+  const toneClass =
+    tone === "good" ? "text-emerald-400" : tone === "warn" ? "text-amber-400" : tone === "bad" ? "text-rose-400" : "text-slate-200";
+  return (
+    <div className="flex items-center justify-between rounded-lg bg-slate-950/80 px-3 py-2 text-xs">
+      <span className="font-mono text-slate-300">{label}</span>
+      <span className={toneClass}>{value}</span>
+    </div>
+  );
+}
+
 function ControlButton({
   label,
   danger,
+  busy,
+  disabled,
   onClick,
 }: {
   label: string;
   danger?: boolean;
+  busy?: boolean;
+  disabled?: boolean;
   onClick: () => void;
 }) {
   return (
     <button
       onClick={onClick}
-      className={`rounded-xl border px-4 py-3 text-left text-sm font-semibold transition ${
+      disabled={disabled}
+      className={`rounded-xl border px-4 py-3 text-left text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${
         danger
           ? "border-rose-500/40 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20"
           : "border-slate-700 bg-slate-900 text-slate-100 hover:border-cyan-500/50 hover:bg-slate-800"
       }`}
     >
-      {label}
+      {busy ? "Sending..." : label}
     </button>
   );
 }

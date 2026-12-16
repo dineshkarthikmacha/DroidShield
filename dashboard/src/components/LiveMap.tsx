@@ -89,7 +89,7 @@ export function LiveMap({ latest, history }: LiveMapProps) {
 
     if (latest && hasValidFix) {
       L.circle([latest.latitude, latest.longitude], {
-        radius: Math.max(latest.accuracyMeters, 15),
+        radius: Math.max(latest.accuracyMeters ?? 0, 15),
         color: "#10b981",
         fillColor: "#10b981",
         fillOpacity: 0.15,
@@ -104,7 +104,7 @@ export function LiveMap({ latest, history }: LiveMapProps) {
         weight: 2,
       })
         .bindPopup(
-          `<strong>Last Known Location</strong><br/>${latest.latitude.toFixed(5)}, ${latest.longitude.toFixed(5)}<br/>±${Math.round(latest.accuracyMeters)}m (${latest.provider})`,
+          `<strong>Last Known Location</strong><br/>${latest.latitude.toFixed(5)}, ${latest.longitude.toFixed(5)}<br/>${latest.accuracyMeters !== undefined ? `±${Math.round(latest.accuracyMeters)}m` : "accuracy not reported"}${latest.provider ? ` (${latest.provider})` : ""}`,
         )
         .addTo(group);
 
@@ -135,7 +135,7 @@ export function LiveMap({ latest, history }: LiveMapProps) {
             {freshness} LOCATION
           </p>
           <p className="mt-1 text-slate-300">Recorded {new Date(latest.recordedAtEpochMs).toLocaleString()}</p>
-          <p className="text-slate-400">Accuracy ±{Math.round(latest.accuracyMeters)} m</p>
+          <p className="text-slate-400">{latest.accuracyMeters !== undefined ? `Accuracy ±${Math.round(latest.accuracyMeters)} m` : "Accuracy not reported"}</p>
         </div>
       )}
     </div>

@@ -10,7 +10,7 @@
     "test": "node --experimental-strip-types --test src/services/*.test.ts"
   },
   "dependencies": {
-    "firebase": "^11.4.0",
+    "@supabase/supabase-js": "^2.120.1",
     "leaflet": "^1.9.4",
     "lucide-react": "^0.475.0",
     "react": "^19.0.0",

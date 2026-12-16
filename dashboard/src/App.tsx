@@ -72,6 +72,7 @@ export function App() {
   const [confirmationNeeded, setConfirmationNeeded] = useState(false);
   const [commandStatusMsg, setCommandStatusMsg] = useState<string | null>(null);
   const [busyCommand, setBusyCommand] = useState<CommandType | null>(null);
+  const [powerOffConfirmOpen, setPowerOffConfirmOpen] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [emailAlertsEnabled, setEmailAlertsEnabled] = useState(false);
   const [pushAlertsEnabled, setPushAlertsEnabled] = useState(true);
@@ -468,6 +469,21 @@ export function App() {
                   tone={dev.serviceStatus?.toUpperCase() === "RUNNING" ? "good" : "warn"}
                 />
                 <DeviceFact label="stolen_mode" value={dev.stolenMode ? "ON" : "OFF"} tone={dev.stolenMode ? "bad" : "neutral"} />
+                <DeviceFact
+                  label="location_tracking"
+                  value={dev.locationTrackingEnabled ? "ON" : "OFF"}
+                  tone={dev.locationTrackingEnabled ? "good" : "neutral"}
+                />
+                <DeviceFact
+                  label="auto_capture"
+                  value={dev.autoCaptureEnabled ? "ON" : "OFF"}
+                  tone={dev.autoCaptureEnabled ? "warn" : "neutral"}
+                />
+                <DeviceFact
+                  label="alarm"
+                  value={dev.alarmActive ? "ACTIVE" : "OFF"}
+                  tone={dev.alarmActive ? "bad" : "neutral"}
+                />
                 <DeviceFact label="battery" value={dev.battery !== undefined ? `${dev.battery}%` : "UNKNOWN"} tone="neutral" />
                 <DeviceFact
                   label="last_seen"
@@ -495,10 +511,24 @@ export function App() {
             <div>
               <h2 className="text-2xl font-bold text-white">Live Tracker & Location</h2>
               <p className="text-xs text-slate-400">
-                Tracker Mode polls GPS/Fused coordinates every 15s and streams authorized captures.
+                Location sharing is controlled by the owner and requires location access on the phone.
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
+              <button
+                disabled={commandControlsDisabled}
+                onClick={() => handleRemoteCommand("location_tracking_on")}
+                className="rounded-lg bg-emerald-500 px-3 py-2 text-xs font-semibold text-slate-950 disabled:opacity-50"
+              >
+                Enable Location Tracking
+              </button>
+              <button
+                disabled={commandControlsDisabled}
+                onClick={() => handleRemoteCommand("location_tracking_off")}
+                className="rounded-lg border border-slate-700 px-3 py-2 text-xs font-semibold text-slate-200 disabled:opacity-50"
+              >
+                Disable Location Tracking
+              </button>
               <button
                 disabled={commandControlsDisabled}
                 onClick={() => handleRemoteCommand(activeDevice?.stolenMode ? "clear_stolen" : "mark_stolen")}
@@ -515,7 +545,7 @@ export function App() {
                 onClick={() => handleRemoteCommand("capture_evidence")}
                 className="rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-2 text-xs font-semibold text-cyan-200"
               >
-                Capture Photo
+                Capture Photo Now
               </button>
               <button
                 disabled={commandControlsDisabled}
@@ -529,7 +559,7 @@ export function App() {
                 onClick={() => handleRemoteCommand("sync_location")}
                 className="rounded-lg bg-cyan-500 px-3 py-2 text-xs font-semibold text-slate-950 hover:bg-cyan-400"
               >
-                Refresh Location
+                Refresh Location Now
               </button>
             </div>
           </div>
@@ -622,8 +652,22 @@ export function App() {
           <h2 className="text-2xl font-bold text-white">Authorized Evidence Management</h2>
           <p className="text-sm text-slate-400">
             Evidence items are encrypted in transit and access-controlled by owner ID in a private Supabase
-            Storage bucket.
+            Storage bucket. Remote camera requests require camera permission, an on-phone capture screen and a visible notification.
           </p>
+          <div className="flex flex-wrap gap-2">
+            <ControlButton
+              label="Capture Photo Now"
+              busy={busyCommand === "capture_evidence"}
+              disabled={commandControlsDisabled}
+              onClick={() => handleRemoteCommand("capture_evidence")}
+            />
+            <ControlButton
+              label={activeDevice?.autoCaptureEnabled ? "Turn Auto-Capture Off" : "Turn Auto-Capture On"}
+              busy={busyCommand === (activeDevice?.autoCaptureEnabled ? "auto_capture_off" : "auto_capture_on")}
+              disabled={commandControlsDisabled}
+              onClick={() => handleRemoteCommand(activeDevice?.autoCaptureEnabled ? "auto_capture_off" : "auto_capture_on")}
+            />
+          </div>
           <div className="grid gap-4 md:grid-cols-2">
             {evidence.map((ev) => (
               <div
@@ -668,14 +712,48 @@ export function App() {
             <ControlButton label="Trigger Remote Alarm" danger busy={busyCommand === "remote_alarm"} disabled={commandControlsDisabled} onClick={() => handleRemoteCommand("remote_alarm")} />
             <ControlButton label="Silence Alarm" busy={busyCommand === "alarm_stop"} disabled={commandControlsDisabled} onClick={() => handleRemoteCommand("alarm_stop")} />
             <ControlButton label="Lock Device Now" busy={busyCommand === "remote_lock"} disabled={commandControlsDisabled} onClick={() => handleRemoteCommand("remote_lock")} />
+            <ControlButton label="Emergency Lockdown (Lock)" danger busy={busyCommand === "remote_power_off"} disabled={commandControlsDisabled} onClick={() => setPowerOffConfirmOpen(true)} />
             <ControlButton label="Start Live Tracker (Stolen)" danger busy={busyCommand === "mark_stolen"} disabled={commandControlsDisabled} onClick={() => handleRemoteCommand("mark_stolen")} />
-            <ControlButton label="Capture Authorized Photo" busy={busyCommand === "capture_evidence"} disabled={commandControlsDisabled} onClick={() => handleRemoteCommand("capture_evidence")} />
+            <ControlButton label="Capture Photo Now" busy={busyCommand === "capture_evidence"} disabled={commandControlsDisabled} onClick={() => handleRemoteCommand("capture_evidence")} />
+            <ControlButton label="Enable Location Tracking" busy={busyCommand === "location_tracking_on"} disabled={commandControlsDisabled} onClick={() => handleRemoteCommand("location_tracking_on")} />
+            <ControlButton label="Disable Location Tracking" busy={busyCommand === "location_tracking_off"} disabled={commandControlsDisabled} onClick={() => handleRemoteCommand("location_tracking_off")} />
+            <ControlButton label="Refresh Location Now" busy={busyCommand === "sync_location"} disabled={commandControlsDisabled} onClick={() => handleRemoteCommand("sync_location")} />
+            <ControlButton label="Enable Auto-Capture Mode" busy={busyCommand === "auto_capture_on"} disabled={commandControlsDisabled} onClick={() => handleRemoteCommand("auto_capture_on")} />
+            <ControlButton label="Disable Auto-Capture Mode" busy={busyCommand === "auto_capture_off"} disabled={commandControlsDisabled} onClick={() => handleRemoteCommand("auto_capture_off")} />
             <ControlButton label="Clear Stolen Mode" busy={busyCommand === "clear_stolen"} disabled={commandControlsDisabled} onClick={() => handleRemoteCommand("clear_stolen")} />
-            <ControlButton label="Force Location Sync" busy={busyCommand === "sync_location"} disabled={commandControlsDisabled} onClick={() => handleRemoteCommand("sync_location")} />
           </div>
+          <p className="text-xs text-slate-500">
+            Android does not permit third-party apps to silently power off a phone. Emergency Lockdown requests the supported Device Admin lock action only.
+          </p>
           {commandStatusMsg && (
             <div className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 p-3 text-xs text-cyan-200">
               {commandStatusMsg}
+            </div>
+          )}
+
+          {powerOffConfirmOpen && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true" aria-labelledby="lockdown-title">
+              <div className="max-w-md rounded-xl border border-rose-500/40 bg-slate-900 p-6">
+                <h2 id="lockdown-title" className="text-lg font-bold text-white">Confirm Emergency Lockdown</h2>
+                <p className="mt-2 text-sm text-slate-300">
+                  Android blocks silent power-off for ordinary apps. This command can only lock the phone using its enabled Device Admin permission; it cannot shut the phone down.
+                </p>
+                <div className="mt-5 flex justify-end gap-3">
+                  <button onClick={() => setPowerOffConfirmOpen(false)} className="rounded-lg border border-slate-700 px-4 py-2 text-sm text-slate-200">
+                    Cancel
+                  </button>
+                  <button
+                    disabled={commandControlsDisabled}
+                    onClick={() => {
+                      setPowerOffConfirmOpen(false);
+                      void handleRemoteCommand("remote_power_off");
+                    }}
+                    className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+                  >
+                    Lock Device
+                  </button>
+                </div>
+              </div>
             </div>
           )}
           <div className="space-y-2">

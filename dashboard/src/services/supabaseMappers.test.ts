@@ -69,10 +69,25 @@ test("an unclaimed command past expires_at is displayed as expired", () => {
   assert.match(describeCommandStatus(c, Date.parse("2026-12-16T10:06:00.000Z")).label, /Expired/);
 });
 
-test("all seven backend command types survive mapping unchanged", () => {
-  for (const type of ["remote_alarm", "alarm_stop", "remote_lock", "capture_evidence", "mark_stolen", "clear_stolen", "sync_location"] as const) {
+test("all backend command types survive mapping unchanged", () => {
+  for (const type of [
+    "remote_alarm", "alarm_stop", "remote_lock", "remote_power_off", "capture_evidence",
+    "auto_capture_on", "auto_capture_off", "mark_stolen", "clear_stolen", "sync_location",
+    "location_tracking_on", "location_tracking_off",
+  ] as const) {
     assert.equal(mapCommandRow(command({ type }), "own-1").commandType, type);
   }
+});
+
+test("device mapper exposes remote tracking, capture and alarm state", () => {
+  const d = mapDeviceRow(device({
+    location_tracking_enabled: true,
+    auto_capture_enabled: true,
+    alarm_active: true,
+  }));
+  assert.equal(d.locationTrackingEnabled, true);
+  assert.equal(d.autoCaptureEnabled, true);
+  assert.equal(d.alarmActive, true);
 });
 
 const incident = (over: Partial<IncidentRow> = {}): IncidentRow => ({

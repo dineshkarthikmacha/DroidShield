@@ -72,6 +72,8 @@ class LocalShieldStore(context: Context) {
         return ProtectionSettings(
             armed = prefs.getBoolean(KEY_ARMED, false),
             stolenMode = prefs.getBoolean(KEY_STOLEN, false),
+            locationTrackingEnabled = prefs.getBoolean(KEY_LOCATION_TRACKING, false),
+            autoCaptureEnabled = prefs.getBoolean(KEY_AUTO_CAPTURE_REMOTE, false),
             motionAlertEnabled = prefs.getBoolean(KEY_MOTION_ENABLED, true),
             chargerUnplugAlertEnabled = prefs.getBoolean(KEY_CHARGER_ENABLED, true),
             failedUnlockThreshold = prefs.getInt(KEY_FAILED_THRESHOLD, 3),
@@ -90,6 +92,8 @@ class LocalShieldStore(context: Context) {
         prefs.edit()
             .putBoolean(KEY_ARMED, settings.armed)
             .putBoolean(KEY_STOLEN, settings.stolenMode)
+            .putBoolean(KEY_LOCATION_TRACKING, settings.locationTrackingEnabled)
+            .putBoolean(KEY_AUTO_CAPTURE_REMOTE, settings.autoCaptureEnabled)
             .putBoolean(KEY_MOTION_ENABLED, settings.motionAlertEnabled)
             .putBoolean(KEY_CHARGER_ENABLED, settings.chargerUnplugAlertEnabled)
             .putInt(KEY_FAILED_THRESHOLD, settings.failedUnlockThreshold)
@@ -339,6 +343,8 @@ class LocalShieldStore(context: Context) {
         private const val KEY_FAILED_UNLOCKS = "failed_unlocks"
         private const val KEY_ARMED = "armed"
         private const val KEY_STOLEN = "stolen_mode"
+        private const val KEY_LOCATION_TRACKING = "location_tracking_enabled"
+        private const val KEY_AUTO_CAPTURE_REMOTE = "auto_capture_enabled"
         private const val KEY_MOTION_ENABLED = "motion_alert_enabled"
         private const val KEY_CHARGER_ENABLED = "charger_alert_enabled"
         private const val KEY_FAILED_THRESHOLD = "failed_unlock_threshold"

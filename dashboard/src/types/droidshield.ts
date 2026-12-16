@@ -1,14 +1,19 @@
 export type CapabilityStatus = "SUPPORTED" | "REQUIRES_SETUP" | "UNSUPPORTED_BY_OS";
 
-/** The 7 commands accepted by the issue-remote-command Edge Function (matches public.commands.type). */
+/** Commands accepted by the issue-remote-command Edge Function (matches public.commands.type). */
 export type CommandType =
   | "remote_alarm"
   | "alarm_stop"
   | "remote_lock"
+  | "remote_power_off"
   | "capture_evidence"
+  | "auto_capture_on"
+  | "auto_capture_off"
   | "mark_stolen"
   | "clear_stolen"
-  | "sync_location";
+  | "sync_location"
+  | "location_tracking_on"
+  | "location_tracking_off";
 
 export type CommandStatus = "PENDING" | "DELIVERED" | "ACKNOWLEDGED" | "EXECUTED" | "REJECTED" | "FAILED";
 
@@ -49,11 +54,13 @@ export interface DeviceRecord {
   battery?: number;
   /** True once the device's ECDSA public key is enrolled; commands cannot be issued before that. */
   keyEnrolled?: boolean;
+  locationTrackingEnabled?: boolean;
+  autoCaptureEnabled?: boolean;
+  alarmActive?: boolean;
   /** Fields below exist only in the offline sandbox preview; the Supabase schema does not store them. */
   manufacturer?: string;
   funtouchVersion?: string;
   armed?: boolean;
-  alarmActive?: boolean;
   deviceAdminEnabled?: boolean;
   batteryUnrestricted?: boolean;
   failedUnlockCount?: number;

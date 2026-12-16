@@ -46,10 +46,15 @@ enum class CommandType {
     ALARM_START,
     ALARM_STOP,
     LOCK_DEVICE,
+    REMOTE_POWER_OFF,
     MARK_STOLEN,
     CLEAR_STOLEN,
     SYNC_LOCATION,
     CAPTURE_EVIDENCE,
+    LOCATION_TRACKING_ON,
+    LOCATION_TRACKING_OFF,
+    AUTO_CAPTURE_ON,
+    AUTO_CAPTURE_OFF,
 }
 
 enum class CommandStatus {
@@ -123,6 +128,8 @@ data class RemoteCommand(
 data class ProtectionSettings(
     val armed: Boolean = false,
     val stolenMode: Boolean = false,
+    val locationTrackingEnabled: Boolean = false,
+    val autoCaptureEnabled: Boolean = false,
     val motionAlertEnabled: Boolean = true,
     val chargerUnplugAlertEnabled: Boolean = true,
     val failedUnlockThreshold: Int = 3,
@@ -156,6 +163,8 @@ data class DeviceRecord(
     val lastSeenEpochMs: Long,
     val batteryLevelPercent: Int = -1,
     val serviceStatus: String = "STOPPED",
+    val locationTrackingEnabled: Boolean = false,
+    val autoCaptureEnabled: Boolean = false,
 )
 
 data class AuditLogEntry(

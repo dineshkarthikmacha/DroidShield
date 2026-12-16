@@ -22,6 +22,9 @@ export interface DeviceRow {
   service_status: string | null;
   last_seen: string | null;
   stolen_mode: boolean | null;
+  location_tracking_enabled?: boolean | null;
+  auto_capture_enabled?: boolean | null;
+  alarm_active?: boolean | null;
 }
 export interface CommandRow {
   id: string;
@@ -84,6 +87,9 @@ export function mapDeviceRow(r: DeviceRow): DeviceRecord {
     model: r.model,
     osVersion: r.os_version ?? "Unknown OS",
     stolenMode: r.stolen_mode === true,
+    locationTrackingEnabled: r.location_tracking_enabled === true,
+    autoCaptureEnabled: r.auto_capture_enabled === true,
+    alarmActive: r.alarm_active === true,
     serviceStatus: r.service_status ?? undefined,
     battery: r.battery ?? undefined,
     keyEnrolled: Boolean(r.public_key),

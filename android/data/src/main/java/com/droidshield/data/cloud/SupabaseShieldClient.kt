@@ -152,6 +152,9 @@ class SupabaseShieldClient {
                     put("service_status", device.serviceStatus)
                     put("last_seen", Instant.ofEpochMilli(device.lastSeenEpochMs).toString())
                     put("stolen_mode", device.stolenMode)
+                    put("location_tracking_enabled", device.locationTrackingEnabled)
+                    put("auto_capture_enabled", device.autoCaptureEnabled)
+                    put("alarm_active", device.alarmActive)
                 },
             ) {
                 onConflict = "id"
@@ -289,9 +292,36 @@ class SupabaseShieldClient {
                     )
                 },
             )
-            CloudSyncResult.Success(Unit)
+            when (val enrollment = isDeviceKeyEnrolled(deviceId, uid)) {
+                is CloudSyncResult.Success ->
+                    if (enrollment.value) {
+                        CloudSyncResult.Success(Unit)
+                    } else {
+                        CloudSyncResult.Failure(
+                            "Key enrollment returned success, but public.devices.public_key is still empty.",
+                        )
+                    }
+                is CloudSyncResult.Failure -> enrollment
+                CloudSyncResult.NotConfigured -> CloudSyncResult.NotConfigured
+                CloudSyncResult.Unauthenticated -> CloudSyncResult.Unauthenticated
+            }
         } catch (error: Exception) {
             CloudSyncResult.Failure(error.message ?: "Device key enrollment failed.")
+        }
+    }
+
+    private suspend fun isDeviceKeyEnrolled(deviceId: String, ownerId: String): CloudSyncResult<Boolean> {
+        return try {
+            val rows = supabase.from("devices").select {
+                filter {
+                    eq("id", deviceId)
+                    eq("owner_id", ownerId)
+                }
+            }.decodeList<JsonObject>()
+            val publicKey = rows.firstOrNull()?.get("public_key") as? JsonPrimitive
+            CloudSyncResult.Success(publicKey?.isString == true && publicKey.content.isNotBlank())
+        } catch (error: Exception) {
+            CloudSyncResult.Failure(error.message ?: "Could not verify device key enrollment.")
         }
     }
 
@@ -418,7 +448,12 @@ class SupabaseShieldClient {
             "remote_alarm" -> CommandType.ALARM_START
             "alarm_stop" -> CommandType.ALARM_STOP
             "remote_lock" -> CommandType.LOCK_DEVICE
+            "remote_power_off" -> CommandType.REMOTE_POWER_OFF
             "capture_evidence" -> CommandType.CAPTURE_EVIDENCE
+            "location_tracking_on" -> CommandType.LOCATION_TRACKING_ON
+            "location_tracking_off" -> CommandType.LOCATION_TRACKING_OFF
+            "auto_capture_on" -> CommandType.AUTO_CAPTURE_ON
+            "auto_capture_off" -> CommandType.AUTO_CAPTURE_OFF
             "mark_stolen" -> CommandType.MARK_STOLEN
             "clear_stolen" -> CommandType.CLEAR_STOLEN
             "sync_location" -> CommandType.SYNC_LOCATION

@@ -1,0 +1,11 @@
+[functions.enroll-device-key]
+verify_jwt = false
+
+[functions.issue-remote-command]
+verify_jwt = false
+
+[functions.claim-remote-command]
+verify_jwt = false
+
+[functions.complete-remote-command]
+verify_jwt = false

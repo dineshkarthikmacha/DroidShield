@@ -33,6 +33,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.sqrt
 
@@ -57,25 +58,37 @@ class AntiTheftMonitorService : Service(), SensorEventListener {
         alarmPlayer = AntiTheftAlarmPlayer(this)
         locationCollector = LocationCollector(this)
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-        startForegroundCompat()
-        ShieldRepositoryProvider.get(this).setMonitorServiceRunning(true)
+        val repo = ShieldRepositoryProvider.get(this)
+        if (!startForegroundCompat() && repo.settings.value.locationTrackingEnabled) {
+            repo.updateSettings { it.copy(locationTrackingEnabled = false) }
+            repo.recordAudit("LOCATION_TRACKING_PAUSED", "Android did not grant location foreground-service access.")
+        }
+        repo.setMonitorServiceRunning(true)
         registerSensors()
         startHeartbeatAndCommandListener()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForegroundCompat()
         val repo = ShieldRepositoryProvider.get(this)
+        if (!startForegroundCompat() && repo.settings.value.locationTrackingEnabled) {
+            repo.updateSettings { it.copy(locationTrackingEnabled = false) }
+            repo.recordAudit("LOCATION_TRACKING_PAUSED", "Android did not grant location foreground-service access.")
+        }
 
         when (intent?.action) {
             ACTION_START_MONITOR -> {
-                repo.updateSettings { it.copy(armed = true) }
-                startForegroundCompat()
+                repo.updateSettings { it.copy(armed = true, locationTrackingEnabled = true) }
+                if (!startForegroundCompat()) {
+                    repo.updateSettings { it.copy(locationTrackingEnabled = false) }
+                    repo.recordAudit("LOCATION_TRACKING_PAUSED", "Android did not grant location foreground-service access.")
+                }
                 updateNotification("DroidShield Armed", "Movement, unlock, and remote protection active.")
             }
             ACTION_STOP_MONITOR -> {
                 alarmPlayer.stopAlarm()
-                repo.updateSettings { it.copy(armed = false) }
+                repo.setAlarmActive(false)
+                AlertNotifier.cancelSecurityAlert(this, 3012)
+                repo.updateSettings { it.copy(armed = false, locationTrackingEnabled = false) }
                 repo.setMonitorServiceRunning(false)
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -83,16 +96,27 @@ class AntiTheftMonitorService : Service(), SensorEventListener {
             }
             ACTION_TRIGGER_ALARM -> {
                 val reason = intent.getStringExtra(EXTRA_REASON) ?: "Anti-theft alarm activated."
-                alarmPlayer.startAlarm()
+                if (!alarmPlayer.startAlarm()) {
+                    updateNotification("Alarm Unavailable", "Android could not start the alarm audio.")
+                    return START_STICKY
+                }
+                repo.setAlarmActive(true)
                 repo.recordIncident(IncidentType.ALARM_TRIGGERED, Severity.CRITICAL, reason)
                 updateNotification("ALARM ACTIVE", reason)
+                AlertNotifier.postSecurityAlert(this, 3012, "DroidShield Alarm Active", reason)
             }
             ACTION_STOP_ALARM -> {
                 alarmPlayer.stopAlarm()
+                repo.setAlarmActive(false)
+                AlertNotifier.cancelSecurityAlert(this, 3012)
                 updateNotification("DroidShield Armed", "Alarm silenced by owner.")
             }
             ACTION_WAKE_COMMAND_STREAM -> {
-                // onCreate attaches the authenticated device-scoped Supabase Realtime stream.
+                repo.startCommandStream { command ->
+                    serviceScope.launch(Dispatchers.Main) {
+                        executeRemoteCommand(command.commandId, command.commandType)
+                    }
+                }
                 updateNotification("DroidShield Protection Active", "Checking pending owner commands.")
             }
             ACTION_EXECUTE_COMMAND -> {
@@ -111,16 +135,36 @@ class AntiTheftMonitorService : Service(), SensorEventListener {
         val repo = ShieldRepositoryProvider.get(this)
         when (type) {
             CommandType.ALARM_START -> {
-                alarmPlayer.startAlarm()
+                if (!alarmPlayer.startAlarm()) {
+                    repo.reportCommandOutcome(commandId, CommandStatus.FAILED, "Android could not start alarm audio.")
+                    return
+                }
+                repo.setAlarmActive(true)
                 repo.recordIncident(IncidentType.ALARM_TRIGGERED, Severity.CRITICAL, "Remote alarm triggered by owner.")
+                updateNotification("ALARM ACTIVE", "Remote alarm triggered by the verified owner.")
+                AlertNotifier.postSecurityAlert(
+                    this,
+                    3012,
+                    "DroidShield Alarm Active",
+                    "A remote alarm was triggered by the verified owner.",
+                )
+                syncDeviceState(repo)
                 repo.reportCommandOutcome(commandId, CommandStatus.EXECUTED, "Alarm started.")
             }
             CommandType.ALARM_STOP -> {
                 alarmPlayer.stopAlarm()
+                repo.setAlarmActive(false)
+                AlertNotifier.cancelSecurityAlert(this, 3012)
+                updateNotification("DroidShield Protection Active", "Alarm silenced by the verified owner.")
+                syncDeviceState(repo)
                 repo.reportCommandOutcome(commandId, CommandStatus.EXECUTED, "Alarm stopped.")
             }
             CommandType.LOCK_DEVICE -> {
-                val locked = DroidShieldDeviceAdminReceiver.lockNow(this)
+                val locked = try {
+                    DroidShieldDeviceAdminReceiver.lockNow(this)
+                } catch (_: SecurityException) {
+                    false
+                }
                 if (locked) {
                     repo.reportCommandOutcome(commandId, CommandStatus.EXECUTED, "Device locked via DevicePolicyManager.")
                 } else {
@@ -128,35 +172,180 @@ class AntiTheftMonitorService : Service(), SensorEventListener {
                 }
             }
             CommandType.MARK_STOLEN -> {
-                repo.updateSettings { it.copy(armed = true, stolenMode = true) }
-                startForegroundCompat()
+                repo.updateSettings { it.copy(armed = true, stolenMode = true, locationTrackingEnabled = true) }
+                val locationEnabled = startForegroundCompat()
+                if (!locationEnabled) {
+                    repo.updateSettings { it.copy(locationTrackingEnabled = false) }
+                }
                 repo.recordIncident(IncidentType.STOLEN_MODE, Severity.CRITICAL, "Device marked as stolen by owner.")
-                serviceScope.launch { locationCollector.captureCurrentLocation() }
-                repo.reportCommandOutcome(commandId, CommandStatus.EXECUTED, "Stolen mode activated.")
+                serviceScope.launch {
+                    if (locationEnabled) locationCollector.captureCurrentLocation()
+                    syncDeviceStateNow(repo)
+                }
+                repo.reportCommandOutcome(
+                    commandId,
+                    CommandStatus.EXECUTED,
+                    if (locationEnabled) "Stolen mode activated with location tracking."
+                    else "Stolen mode activated; location tracking requires Android location access.",
+                )
             }
             CommandType.CLEAR_STOLEN -> {
                 alarmPlayer.stopAlarm()
+                repo.setAlarmActive(false)
+                AlertNotifier.cancelSecurityAlert(this, 3012)
                 repo.updateSettings { it.copy(stolenMode = false) }
+                syncDeviceState(repo)
                 repo.reportCommandOutcome(commandId, CommandStatus.EXECUTED, "Stolen mode cleared.")
             }
             CommandType.SYNC_LOCATION -> {
+                if (!startForegroundCompat(forceLocation = true)) {
+                    repo.reportCommandOutcome(
+                        commandId,
+                        CommandStatus.FAILED,
+                        "Android did not grant location foreground-service access. Enable background location access and retry.",
+                    )
+                    return
+                }
                 serviceScope.launch {
-                    when (val result = locationCollector.captureCurrentLocation()) {
-                        is LocationCaptureResult.Captured -> repo.reportCommandOutcome(
+                    try {
+                        val result = locationCollector.captureCurrentLocation()
+                        val sync = syncDeviceStateNow(repo)
+                        when {
+                            result is LocationCaptureResult.Captured &&
+                                sync is com.droidshield.data.cloud.CloudSyncResult.Success ->
+                                repo.reportCommandOutcome(
+                                    commandId,
+                                    CommandStatus.EXECUTED,
+                                    "Location fix captured at ${result.sample.recordedAtEpochMs} and uploaded.",
+                                )
+                            result is LocationCaptureResult.Captured ->
+                                repo.reportCommandOutcome(commandId, CommandStatus.FAILED, "Location fix captured, but Supabase telemetry sync failed.")
+                            result is LocationCaptureResult.PermissionMissing ->
+                                repo.reportCommandOutcome(commandId, CommandStatus.FAILED, "Location permission is not granted.")
+                            result is LocationCaptureResult.SystemLocationDisabled ->
+                                repo.reportCommandOutcome(commandId, CommandStatus.FAILED, "System location services are disabled.")
+                            result is LocationCaptureResult.Unavailable ->
+                                repo.reportCommandOutcome(commandId, CommandStatus.FAILED, result.reason)
+                        }
+                    } finally {
+                        withContext(Dispatchers.Main) {
+                            startForegroundCompat()
+                        }
+                    }
+                }
+            }
+            CommandType.LOCATION_TRACKING_ON -> {
+                if (!locationCollector.hasForegroundLocationPermission()) {
+                    repo.reportCommandOutcome(commandId, CommandStatus.FAILED, "Location permission is not granted.")
+                    return
+                }
+                repo.updateSettings { it.copy(locationTrackingEnabled = true) }
+                if (!startForegroundCompat()) {
+                    repo.updateSettings { it.copy(locationTrackingEnabled = false) }
+                    repo.reportCommandOutcome(
+                        commandId,
+                        CommandStatus.FAILED,
+                        "Android did not grant location foreground-service access. Enable background location access and retry.",
+                    )
+                    return
+                }
+                serviceScope.launch {
+                    val result = locationCollector.captureCurrentLocation()
+                    val sync = syncDeviceStateNow(repo)
+                    when {
+                        result is LocationCaptureResult.Captured &&
+                            sync is com.droidshield.data.cloud.CloudSyncResult.Success ->
+                            repo.reportCommandOutcome(commandId, CommandStatus.EXECUTED, "Location tracking enabled; fresh location uploaded.")
+                        result is LocationCaptureResult.Captured ->
+                            repo.reportCommandOutcome(commandId, CommandStatus.FAILED, "Location tracking enabled locally, but Supabase telemetry sync failed.")
+                        result is LocationCaptureResult.PermissionMissing ->
+                            repo.reportCommandOutcome(commandId, CommandStatus.FAILED, "Location permission was revoked.")
+                        result is LocationCaptureResult.SystemLocationDisabled ->
+                            repo.reportCommandOutcome(commandId, CommandStatus.FAILED, "System location services are disabled.")
+                        result is LocationCaptureResult.Unavailable ->
+                            repo.reportCommandOutcome(commandId, CommandStatus.FAILED, result.reason)
+                    }
+                }
+            }
+            CommandType.LOCATION_TRACKING_OFF -> {
+                repo.updateSettings { it.copy(locationTrackingEnabled = false) }
+                startForegroundCompat()
+                syncDeviceState(repo)
+                repo.reportCommandOutcome(commandId, CommandStatus.EXECUTED, "Periodic location tracking disabled.")
+            }
+            CommandType.AUTO_CAPTURE_ON -> {
+                if (!AuthorizedEvidenceCaptureActivity.canCaptureRemotely(this)) {
+                    repo.reportCommandOutcome(
+                        commandId,
+                        CommandStatus.FAILED,
+                        "Auto-capture requires camera, notification, and display-over-other-apps permissions.",
+                    )
+                    return
+                }
+                repo.updateSettings { it.copy(autoCaptureEnabled = true) }
+                syncDeviceState(repo)
+                repo.recordAudit("REMOTE_AUTO_CAPTURE_ENABLED", "Owner enabled permission-gated capture mode.")
+                repo.reportCommandOutcome(commandId, CommandStatus.EXECUTED, "Auto-capture mode enabled; camera permission and a visible capture prompt are required.")
+            }
+            CommandType.AUTO_CAPTURE_OFF -> {
+                repo.updateSettings { it.copy(autoCaptureEnabled = false) }
+                syncDeviceState(repo)
+                repo.reportCommandOutcome(commandId, CommandStatus.EXECUTED, "Auto-capture mode disabled.")
+            }
+            CommandType.REMOTE_POWER_OFF -> {
+                val locked = try {
+                    DroidShieldDeviceAdminReceiver.lockNow(this)
+                } catch (_: SecurityException) {
+                    false
+                }
+                if (locked) {
+                    repo.updateSettings { it.copy(armed = true, stolenMode = true, locationTrackingEnabled = true) }
+                    updateNotification("Emergency Lockdown", "Phone locked by the verified owner; Android does not permit silent power-off.")
+                    repo.recordIncident(
+                        IncidentType.STOLEN_MODE,
+                        Severity.CRITICAL,
+                        "Emergency Lockdown requested by verified owner; device locked without power-off.",
+                    )
+                    AlertNotifier.postSecurityAlert(
+                        this,
+                        notificationId = 3010,
+                        title = "DroidShield Emergency Lockdown",
+                        body = "The phone was locked by the verified owner. Android does not permit third-party silent power-off.",
+                    )
+                    serviceScope.launch {
+                        val locationForegroundEnabled = withContext(Dispatchers.Main) {
+                            startForegroundCompat()
+                        }
+                        if (!locationForegroundEnabled) {
+                            repo.updateSettings { it.copy(locationTrackingEnabled = false) }
+                        }
+                        val location = if (locationForegroundEnabled) {
+                            locationCollector.captureCurrentLocation()
+                        } else {
+                            LocationCaptureResult.PermissionMissing
+                        }
+                        val sync = syncDeviceStateNow(repo)
+                        repo.reportCommandOutcome(
                             commandId,
                             CommandStatus.EXECUTED,
-                            "Location fix captured at ${result.sample.recordedAtEpochMs}; cloud synchronization queued.",
-                        )
-                        LocationCaptureResult.PermissionMissing -> repo.reportCommandOutcome(
-                            commandId, CommandStatus.FAILED, "Location permission is not granted.",
-                        )
-                        LocationCaptureResult.SystemLocationDisabled -> repo.reportCommandOutcome(
-                            commandId, CommandStatus.FAILED, "System location services are disabled.",
-                        )
-                        is LocationCaptureResult.Unavailable -> repo.reportCommandOutcome(
-                            commandId, CommandStatus.FAILED, result.reason,
+                            if (location is LocationCaptureResult.Captured &&
+                                sync is com.droidshield.data.cloud.CloudSyncResult.Success) {
+                                "Device locked; final location uploaded. Silent power-off is blocked by Android."
+                            } else if (location is LocationCaptureResult.Captured) {
+                                "Device locked; location captured but telemetry sync failed. Silent power-off is blocked by Android."
+                            } else {
+                                "Device locked; location unavailable. Silent power-off is blocked by Android."
+                            },
                         )
                     }
+                } else {
+                    AlertNotifier.postSecurityAlert(
+                        this,
+                        notificationId = 3010,
+                        title = "Emergency Lockdown Not Completed",
+                        body = "Enable DroidShield Device Admin on the phone before requesting Emergency Lockdown.",
+                    )
+                    repo.reportCommandOutcome(commandId, CommandStatus.FAILED, "Android denied the lock request because Device Admin is not active.")
                 }
             }
             CommandType.CAPTURE_EVIDENCE -> {
@@ -169,25 +358,23 @@ class AntiTheftMonitorService : Service(), SensorEventListener {
                     repo.reportCommandOutcome(
                         commandId,
                         CommandStatus.FAILED,
-                        "Android 14 requires Camera + Display-over-other-apps permission for remote capture.",
+                        "Remote capture requires Camera, notification, and Display-over-other-apps permissions.",
                     )
                 }
             }
         }
     }
 
-    private fun startForegroundCompat() {
+    private fun startForegroundCompat(forceLocation: Boolean = false): Boolean {
         val notification = AlertNotifier.buildProtectionNotification(
             context = this,
             title = "DroidShield Protection Active",
             text = "Monitoring device security and remote recovery commands.",
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            // Alarm / command execution needs only dataSync + mediaPlayback. The location type is
-            // added only while the owner has armed protection or stolen mode is on, because Android 14
-            // refuses to start a location-type service from the background without while-in-use access.
+            // Location foreground-service type is enabled only while the owner explicitly enables tracking.
             val settings = ShieldRepositoryProvider.get(this).settings.value
-            val wantsLocation = settings.armed || settings.stolenMode
+            val wantsLocation = settings.locationTrackingEnabled || forceLocation
             val hasLocationPermission = ContextCompat.checkSelfPermission(
                 this,
                 Manifest.permission.ACCESS_FINE_LOCATION,
@@ -204,15 +391,29 @@ class AntiTheftMonitorService : Service(), SensorEventListener {
             if (wantsLocation && hasLocationPermission) {
                 try {
                     startForeground(id, notification, withLocation)
+                    return true
                 } catch (_: SecurityException) {
                     startForeground(id, notification, baseTypes)
+                    return false
                 }
             } else {
                 startForeground(id, notification, baseTypes)
+                return !wantsLocation
             }
         } else {
             startForeground(AlertNotifier.FOREGROUND_SERVICE_NOTIFICATION_ID, notification)
+            return true
         }
+    }
+
+    private fun syncDeviceState(repo: com.droidshield.data.repository.ShieldRepository) {
+        serviceScope.launch { syncDeviceStateNow(repo) }
+    }
+
+    private suspend fun syncDeviceStateNow(
+        repo: com.droidshield.data.repository.ShieldRepository,
+    ): com.droidshield.data.cloud.CloudSyncResult<Unit> {
+        return repo.registerAndSyncDevice(FuntouchCompatibilityInspector.inspect(this))
     }
 
     private fun updateNotification(title: String, text: String) {
@@ -229,7 +430,9 @@ class AntiTheftMonitorService : Service(), SensorEventListener {
     private fun startHeartbeatAndCommandListener() {
         val repo = ShieldRepositoryProvider.get(this)
         repo.startCommandStream { command ->
-            executeRemoteCommand(command.commandId, command.commandType)
+            serviceScope.launch(Dispatchers.Main) {
+                executeRemoteCommand(command.commandId, command.commandType)
+            }
         }
 
         heartbeatJob?.cancel()
@@ -237,12 +440,11 @@ class AntiTheftMonitorService : Service(), SensorEventListener {
             while (isActive) {
                 val snapshot = FuntouchCompatibilityInspector.inspect(this@AntiTheftMonitorService)
                 repo.registerAndSyncDevice(snapshot)
-                if (repo.settings.value.stolenMode || repo.settings.value.armed) {
+                if (repo.settings.value.locationTrackingEnabled) {
                     locationCollector.captureCurrentLocation()
                 }
                 val intervalMs = when {
-                    repo.settings.value.stolenMode -> 15_000L
-                    repo.settings.value.armed -> 180_000L
+                    repo.settings.value.locationTrackingEnabled -> 15_000L
                     else -> 300_000L
                 }
                 delay(intervalMs)
@@ -282,8 +484,10 @@ class AntiTheftMonitorService : Service(), SensorEventListener {
 
     override fun onDestroy() {
         ShieldRepositoryProvider.get(this).setMonitorServiceRunning(false)
+        ShieldRepositoryProvider.get(this).setAlarmActive(false)
         sensorManager?.unregisterListener(this)
         alarmPlayer.stopAlarm()
+        AlertNotifier.cancelSecurityAlert(this, 3012)
         serviceScope.cancel()
         super.onDestroy()
     }

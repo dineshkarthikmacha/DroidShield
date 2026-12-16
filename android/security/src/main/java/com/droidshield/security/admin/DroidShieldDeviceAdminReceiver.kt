@@ -70,7 +70,7 @@ class DroidShieldDeviceAdminReceiver : DeviceAdminReceiver() {
             CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                 runCatching { LocationCollector(context.applicationContext).captureCurrentLocation() }
             }
-            if (settings.autoCaptureOnThreshold) {
+            if (settings.autoCaptureOnThreshold || settings.autoCaptureEnabled) {
                 val launched = AuthorizedEvidenceCaptureActivity.launchFromBackgroundIfPermitted(
                     context = context,
                     note = "Auto-capture after $failedCount failed lock-screen attempts",
@@ -79,7 +79,7 @@ class DroidShieldDeviceAdminReceiver : DeviceAdminReceiver() {
                 if (!launched) {
                     repo.recordAudit(
                         "AUTO_CAPTURE_BLOCKED",
-                        "Camera or Display-over-other-apps permission required for lock-screen capture.",
+                        "Camera, notification, or Display-over-other-apps permission required for visible lock-screen capture.",
                     )
                 }
             }

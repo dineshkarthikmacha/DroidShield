@@ -27,8 +27,8 @@ class AntiTheftAlarmPlayer(private val context: Context) {
     }
 
     @Synchronized
-    fun startAlarm() {
-        if (pulsing) return
+    fun startAlarm(): Boolean {
+        if (pulsing) return true
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         previousAlarmVolume = audioManager.getStreamVolume(AudioManager.STREAM_ALARM)
         val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_ALARM)
@@ -57,11 +57,19 @@ class AntiTheftAlarmPlayer(private val context: Context) {
 
         if (!startedMedia) {
             toneGenerator = runCatching { ToneGenerator(AudioManager.STREAM_ALARM, 100) }.getOrNull()
+            if (toneGenerator == null) {
+                previousAlarmVolume?.let { previous ->
+                    runCatching { audioManager.setStreamVolume(AudioManager.STREAM_ALARM, previous, 0) }
+                }
+                previousAlarmVolume = null
+                return false
+            }
             handler.post(tonePulseRunnable)
         }
 
         pulsing = true
         ShieldRepositoryProvider.get(context).setAlarmActive(true)
+        return true
     }
 
     @Synchronized

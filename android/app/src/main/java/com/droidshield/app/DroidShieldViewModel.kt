@@ -327,6 +327,7 @@ class DroidShieldViewModel(application: Application) : AndroidViewModel(applicat
                 is CloudSyncResult.Success -> {
                     _authUiState.value = AuthUiState(statusMessage = "Signed in as $email")
                     syncDevice()
+                    AntiTheftMonitorService.wakeCommandStream(getApplication())
                 }
                 is CloudSyncResult.NotConfigured -> {
                     _authUiState.value = AuthUiState(
@@ -375,6 +376,7 @@ class DroidShieldViewModel(application: Application) : AndroidViewModel(applicat
             when (val res = repo.registerAndSyncDevice(_compatSnapshot.value)) {
                 is CloudSyncResult.Success -> {
                     _authUiState.value = _authUiState.value.copy(statusMessage = "Device synced to Supabase.", isError = false)
+                    AntiTheftMonitorService.wakeCommandStream(getApplication())
                 }
                 is CloudSyncResult.NotConfigured -> {
                     _authUiState.value = _authUiState.value.copy(

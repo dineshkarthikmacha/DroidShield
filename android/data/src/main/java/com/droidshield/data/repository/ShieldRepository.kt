@@ -28,18 +28,22 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import java.util.UUID
 
 private const val COMPLETION_ATTEMPTS = 5
 private const val COMPLETION_RETRY_BASE_MS = 2_000L
 private const val CLAIM_ATTEMPTS = 5
 private const val CLAIM_RETRY_BASE_MS = 3_000L
+private const val KEY_ENROLLMENT_ATTEMPTS = 3
+private const val KEY_ENROLLMENT_RETRY_BASE_MS = 1_000L
 
 class ShieldRepository(private val context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val localStore = LocalShieldStore(context)
     private val supabaseClient = SupabaseShieldClient()
+    private val keyEnrollmentMutex = Mutex()
     private var commandListener: kotlinx.coroutines.Job? = null
     private var commandPoller: kotlinx.coroutines.Job? = null
     @Volatile
@@ -189,12 +193,12 @@ class ShieldRepository(private val context: Context) {
         return removed
     }
 
-    fun recordEvidence(
+    suspend fun recordEvidence(
         localPath: String,
         mimeType: String,
         authorizationNote: String,
         incidentId: String? = null,
-    ): EvidenceRecord {
+    ): CloudSyncResult<EvidenceRecord> {
         val owner = _ownerUid.value ?: "local-owner"
         val fileName = localPath.substringAfterLast('/').substringAfterLast('\\')
         val record = EvidenceRecord(
@@ -219,13 +223,19 @@ class ShieldRepository(private val context: Context) {
             }
         }
         recordAudit("EVIDENCE_CAPTURED", authorizationNote)
-        scope.launch {
-            val res = supabaseClient.uploadEvidence(record)
-            if (res is CloudSyncResult.Success) {
-                _evidence.value = localStore.appendEvidence(record.copy(uploadedToCloud = true))
+        return when (val upload = supabaseClient.uploadEvidence(record)) {
+            is CloudSyncResult.Success -> {
+                val uploaded = record.copy(uploadedToCloud = true)
+                _evidence.value = localStore.appendEvidence(uploaded)
+                CloudSyncResult.Success(uploaded)
             }
+            is CloudSyncResult.Failure -> {
+                recordAudit("EVIDENCE_UPLOAD_FAILED", upload.message)
+                upload
+            }
+            CloudSyncResult.NotConfigured -> CloudSyncResult.NotConfigured
+            CloudSyncResult.Unauthenticated -> CloudSyncResult.Unauthenticated
         }
-        return record
     }
 
     fun recordAudit(action: String, detail: String) {
@@ -243,6 +253,7 @@ class ShieldRepository(private val context: Context) {
     suspend fun signInOwner(email: String, password: String): CloudSyncResult<String> {
         return when (val res = supabaseClient.signIn(email, password)) {
             is CloudSyncResult.Success -> {
+                enrolledKeyOwnerUid = null
                 localStore.setOwnerSession(res.value.first, res.value.second)
                 _ownerUid.value = res.value.first
                 _ownerEmail.value = res.value.second
@@ -259,6 +270,7 @@ class ShieldRepository(private val context: Context) {
     suspend fun registerOwner(email: String, password: String): CloudSyncResult<String> {
         return when (val res = supabaseClient.register(email, password)) {
             is CloudSyncResult.Success -> {
+                enrolledKeyOwnerUid = null
                 localStore.setOwnerSession(res.value.first, res.value.second)
                 _ownerUid.value = res.value.first
                 _ownerEmail.value = res.value.second
@@ -273,10 +285,11 @@ class ShieldRepository(private val context: Context) {
     }
 
     fun signOutOwner() {
-        deviceKeyEnrolled = false
+        enrolledKeyOwnerUid = null
         claimedCommands.clear()
         inFlightCommandIds.clear()
         stopCommandStream()
+        updateSettings { it.copy(autoCaptureEnabled = false, locationTrackingEnabled = false) }
         scope.launch {
             try {
                 supabaseClient.signOut()
@@ -320,13 +333,25 @@ class ShieldRepository(private val context: Context) {
             lastSeenEpochMs = System.currentTimeMillis(),
             batteryLevelPercent = snapshot.batteryLevelPercent,
             serviceStatus = if (_monitorServiceRunning.value) "RUNNING" else "STOPPED",
+            locationTrackingEnabled = currentSettings.locationTrackingEnabled,
+            autoCaptureEnabled = currentSettings.autoCaptureEnabled,
         )
-        return supabaseClient.upsertDevice(deviceRecord).also {
-            if (it is CloudSyncResult.Success) {
-                ensureDeviceKeyEnrolled()
+        return when (val sync = supabaseClient.upsertDevice(deviceRecord)) {
+            is CloudSyncResult.Success -> {
                 _cloudConnected.value = true
                 recordAudit("DEVICE_SYNCED", "Synced ${deviceRecord.deviceName}")
+                when (val enrollment = ensureDeviceKeyEnrolled()) {
+                    is CloudSyncResult.Success -> sync
+                    is CloudSyncResult.Failure -> CloudSyncResult.Failure(
+                        "Device synced, but command-key enrollment failed: ${enrollment.message}",
+                    )
+                    CloudSyncResult.NotConfigured -> CloudSyncResult.NotConfigured
+                    CloudSyncResult.Unauthenticated -> CloudSyncResult.Unauthenticated
+                }
             }
+            is CloudSyncResult.Failure -> sync
+            CloudSyncResult.NotConfigured -> CloudSyncResult.NotConfigured
+            CloudSyncResult.Unauthenticated -> CloudSyncResult.Unauthenticated
         }
     }
 
@@ -414,7 +439,14 @@ class ShieldRepository(private val context: Context) {
     private suspend fun processIncomingCommand(command: RemoteCommand) {
         try {
             // The device key must be enrolled before it can claim anything.
-            ensureDeviceKeyEnrolled()
+            when (val enrollment = ensureDeviceKeyEnrolled()) {
+                is CloudSyncResult.Success -> Unit
+                is CloudSyncResult.Failure -> {
+                    recordAudit("COMMAND_ENROLLMENT_BLOCKED", "${command.commandId}: ${enrollment.message}")
+                    return
+                }
+                CloudSyncResult.NotConfigured, CloudSyncResult.Unauthenticated -> return
+            }
             var attempt = 0
             while (true) {
                 when (val claim = supabaseClient.claimCommand(command)) {
@@ -452,21 +484,41 @@ class ShieldRepository(private val context: Context) {
     }
 
     @Volatile
-    private var deviceKeyEnrolled = false
+    private var enrolledKeyOwnerUid: String? = null
 
     /** Idempotent. Enrollment requires the device record (created by registerAndSyncDevice) to exist. */
     suspend fun ensureDeviceKeyEnrolled(): CloudSyncResult<Unit> {
-        if (deviceKeyEnrolled) return CloudSyncResult.Success(Unit)
-        val result = supabaseClient.enrollDeviceKey(deviceId, localStore.getRegistrationNonce())
-        when (result) {
-            is CloudSyncResult.Success -> {
-                deviceKeyEnrolled = true
-                recordAudit("DEVICE_KEY_ENROLLED", "Device-bound signing key is enrolled.")
+        keyEnrollmentMutex.lock()
+        try {
+            if (!supabaseClient.isConfigured()) return CloudSyncResult.NotConfigured
+            val ownerUid = supabaseClient.currentUserId() ?: return CloudSyncResult.Unauthenticated
+            if (enrolledKeyOwnerUid == ownerUid) return CloudSyncResult.Success(Unit)
+
+            var lastFailure: CloudSyncResult.Failure? = null
+            for (attempt in 0 until KEY_ENROLLMENT_ATTEMPTS) {
+                when (val result = supabaseClient.enrollDeviceKey(deviceId, localStore.getRegistrationNonce())) {
+                    is CloudSyncResult.Success -> {
+                        enrolledKeyOwnerUid = ownerUid
+                        recordAudit("DEVICE_KEY_ENROLLED", "Device-bound signing key is enrolled.")
+                        return result
+                    }
+                    is CloudSyncResult.Failure -> {
+                        lastFailure = result
+                        if (attempt < KEY_ENROLLMENT_ATTEMPTS - 1) {
+                            kotlinx.coroutines.delay(KEY_ENROLLMENT_RETRY_BASE_MS * (attempt + 1))
+                        }
+                    }
+                    CloudSyncResult.NotConfigured -> return CloudSyncResult.NotConfigured
+                    CloudSyncResult.Unauthenticated -> return CloudSyncResult.Unauthenticated
+                }
             }
-            is CloudSyncResult.Failure -> recordAudit("DEVICE_KEY_ENROLL_FAILED", result.message)
-            else -> Unit
+            val failure = lastFailure
+                ?: CloudSyncResult.Failure("Device key enrollment did not complete.")
+            recordAudit("DEVICE_KEY_ENROLL_FAILED", failure.message)
+            return failure
+        } finally {
+            keyEnrollmentMutex.unlock()
         }
-        return result
     }
 
     private companion object {
